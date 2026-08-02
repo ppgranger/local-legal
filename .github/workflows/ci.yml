@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: local_legal
+          POSTGRES_USER: local_legal
+          POSTGRES_PASSWORD: local_legal
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U local_legal"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgresql://local_legal:local_legal@localhost:5432/local_legal
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Installer les dépendances
+        run: pip install -r backend/requirements-dev.txt
+
+      - name: Lint (ruff)
+        run: ruff check backend/
+
+      - name: Format (ruff)
+        run: ruff format --check backend/
+
+      - name: Tests (pytest + intégration PostgreSQL)
+        run: pytest

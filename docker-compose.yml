@@ -1,0 +1,93 @@
+# local-legal — la base PostgreSQL ET le backend tournent dans Docker.
+# Seul OLLAMA reste natif : c'est le seul composant qui a besoin du GPU Metal
+# (Docker Desktop ne l'expose pas au conteneur). Le backend en conteneur atteint
+# Ollama via host.docker.internal.
+#
+# Surveillance des dossiers d'affaires : le backend utilise le POLLING
+# (WATCH_MODE=polling), parce que les écritures de l'hôte ne remontaient pas au
+# conteneur. Ce n'est PLUS vrai — remesuré le 30/07/2026 : un fichier créé côté
+# hôte sous le montage $HOME est bien vu de l'intérieur. Le polling reste le
+# défaut, faute d'avoir vérifié cette propagation ailleurs que sur cette machine.
+# Pour l'essayer : WATCH_MODE=fsevents, qui dans un conteneur ne choisit pas
+# fsevents mais l'observateur natif du système — donc inotify.
+# Le dossier personnel ($HOME) est monté pour lire les dossiers d'affaires et y
+# écrire les local-legal.md.
+#
+# Démarrage :
+#   brew services start ollama          # LLM + embeddings (GPU Metal), natif
+#   docker compose up -d --build        # PostgreSQL + pgvector + backend
+#   open http://localhost:8000
+#
+# Le code du backend est MONTÉ, pas copié : éditer un fichier de backend/ prend
+# effet à chaud. `--build` ne sert plus qu'à requirements.txt ou au Dockerfile.
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: local-legal-postgres
+    environment:
+      POSTGRES_DB: local_legal
+      POSTGRES_USER: local_legal
+      # Mot de passe par défaut pour un usage LOCAL uniquement. À CHANGER (et à
+      # sortir dans un secret / .env) pour tout déploiement partagé.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local_legal}
+    ports:
+      - "127.0.0.1:5432:5432"   # exposé sur localhost uniquement
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U local_legal -d local_legal"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  backend:
+    build: ./backend
+    container_name: local-legal-backend
+    environment:
+      OLLAMA_HOST: http://host.docker.internal:11434
+      DATABASE_URL: postgresql://local_legal:${POSTGRES_PASSWORD:-local_legal}@postgres:5432/local_legal
+      CHAT_MODEL: mistral-small3.2
+      # Pas d'EMBED_MODEL ici : le défaut vient de backend/config.py (bge-m3),
+      # servi par Ollama comme le modèle de chat. Le forcer ici risquerait de
+      # pointer un modèle non « pull »é côté Ollama.
+      LOCAL_LEGAL_DATA: /app/data
+      WATCH_MODE: polling
+      WATCH_POLL_INTERVAL: "15"
+    ports:
+      # exposé sur localhost uniquement (données confidentielles, pas d'auth).
+      # Pour un accès réseau, ajouter une authentification AVANT de changer ceci.
+      - "127.0.0.1:8000:8000"
+    volumes:
+      # Le code source, monté PAR-DESSUS la copie figée par le build. Éditer un
+      # fichier de backend/ suffit : plus de `--build` pour changer une ligne, et
+      # `--reload` ci-dessous redémarre le processus tout seul. Un rebuild ne
+      # reste nécessaire que pour requirements.txt ou le Dockerfile.
+      - ./backend:/app
+      - ./data:/app/data          # état : registre, conversations, index_state
+      - ${HOME}:${HOME}           # dossiers d'affaires (lecture) + local-legal.md (écriture)
+    # Le rechargeur repose sur inotify, et les écritures de l'HÔTE lui parviennent
+    # bien à travers le partage de fichiers — vérifié sur les trois façons d'écrire
+    # un fichier (touch, réécriture en place, tmp + rename comme un éditeur).
+    # Ne surveille que les *.py : /app/data est dans l'arbre monté, mais le
+    # registre et l'index_state que le backend y écrit ne déclenchent rien.
+    # Si un jour la propagation cesse (version de Docker Desktop, autre partage),
+    # l'échappatoire est WATCHFILES_FORCE_POLLING=true dans l'environnement.
+    command: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      postgres:
+        condition: service_healthy   # attend que la base soit prête, pas juste démarrée
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/health').status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+
+volumes:
+  pg_data:

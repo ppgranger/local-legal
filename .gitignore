@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+backend/.venv/
+
+# Tests / lint
+.pytest_cache/
+.ruff_cache/
+
+# État runtime (généré) — le corpus d'exemple data/corpus/ reste versionné
+/data/affaires.json
+/data/conversations/
+/data/index_state/
+/data/qdrant/
+
+# note de contexte générée pour le corpus d'exemple
+/data/corpus/local-legal.md
+
+# Secrets locaux
+.env
+
+# Réglages d'outillage propres à la machine (contiennent des chemins absolus)
+/.claude/
+
+# Divers
+.DS_Store

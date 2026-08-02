@@ -1,0 +1,19 @@
+[CORPUS D'EXEMPLE — À REMPLACER PAR UNE VRAIE SOURCE AVANT TOUT USAGE RÉEL]
+
+Ce fichier ne sert qu'à vérifier que la chaîne d'ingestion / recherche / génération
+fonctionne de bout en bout. Il ne doit jamais être utilisé comme base pour un
+conseil juridique réel. Pour une exploitation sérieuse, remplacer ce dossier par :
+- un export régulier de l'API Légifrance (portail PISTE, DILA — données publiques),
+- les archives internes du cabinet (dossiers, conclusions, jurisprudence interne).
+
+Article 1103 du Code civil :
+Les contrats légalement formés tiennent lieu de loi à ceux qui les ont faits.
+
+Article 1104 du Code civil :
+Les contrats doivent être négociés, formés et exécutés de bonne foi.
+Cette disposition est d'ordre public.
+
+Article 2224 du Code civil :
+Les actions personnelles ou mobilières se prescrivent par cinq ans à compter du
+jour où le titulaire d'un droit a connu ou aurait dû connaître les faits lui
+permettant de l'exercer.

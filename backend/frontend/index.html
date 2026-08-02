@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>local-legal</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="app">
+  <!-- ===== SIDEBAR ===== -->
+  <aside class="sidebar" id="sidebar">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3v18M7 21h10M5 7h14M12 3l-7 4 3 5a3 3 0 0 1-6 0M12 3l7 4-3 5a3 3 0 0 0 6 0"/>
+      </svg>
+      <div><h1>local-legal</h1><p>Assistant juridique local</p></div>
+    </div>
+    <div class="side-scroll">
+      <div class="conv-head">
+        <span class="side-h" style="margin:6px 4px">Conversations</span>
+        <button class="conv-new" onclick="newConversation()" title="Nouvelle conversation">+&nbsp;Nouvelle</button>
+      </div>
+      <div id="conv-list"><div class="side-empty">chargement…</div></div>
+
+      <div class="side-h">Grounder la conversation</div>
+      <div class="g-item web" id="web-toggle">
+        <span class="g-check">✓</span><span class="g-name">🌐 Recherche internet</span>
+      </div>
+      <div class="g-web-note">Envoie votre question à un moteur externe (DuckDuckGo). À n'utiliser que pour des recherches non confidentielles.</div>
+      <div id="legalref-section" hidden>
+        <div class="lr-head">📚 Légifrance (local)</div>
+        <div id="legalref-scopes" class="lr-scopes"></div>
+        <button type="button" id="legalref-open" class="lr-add">＋&nbsp; Ajouter une base…</button>
+        <div id="legalref-picker" class="lr-picker" hidden>
+          <input id="legalref-search" class="lr-search" type="search" autocomplete="off"
+                 placeholder="Rechercher un code, une juridiction…" aria-label="Rechercher une base">
+          <div id="legalref-results" class="lr-results"></div>
+        </div>
+        <div class="g-web-note">Codes &amp; jurisprudence publics, interrogés <b>en local</b> (rien ne sort). Choisissez la base à cibler.</div>
+      </div>
+      <div class="side-h">Affaires</div>
+      <div id="ground-list"><div class="side-empty">chargement…</div></div>
+    </div>
+    <div class="side-foot">
+      <button class="side-btn" id="manage-btn" onclick="toggleAdmin()">⚙&nbsp; Gérer les affaires</button>
+    </div>
+  </aside>
+  <div class="scrim" id="scrim" onclick="closeSidebar()"></div>
+
+  <!-- ===== MAIN ===== -->
+  <main class="main">
+    <div class="topbar">
+      <button class="burger" onclick="openSidebar()">☰</button>
+      <h2 id="main-title">Conversation</h2>
+      <span class="sub" id="ground-sub"></span>
+    </div>
+
+    <!-- Conversation -->
+    <section id="view-chat" class="view">
+      <div id="chat">
+        <div class="welcome" id="welcome">
+          <div class="big">⚖️</div>
+          <h3>Posez votre question</h3>
+          <p><b>Choisissez d'abord vos sources</b> dans le panneau de gauche : une ou plusieurs affaires, une base Légifrance (code, juridiction), ou la recherche internet. C'est ce qui fonde la réponse sur des pièces citables.</p>
+          <p class="welcome-warn">Sans aucune sélection, rien n'est recherché : la réponse provient du <b>modèle seul</b>, sans source vérifiable.</p>
+        </div>
+      </div>
+      <div class="composer-wrap">
+        <div class="presets" id="presets">
+          <button type="button" class="preset" data-p="chrono">🕒 Chronologie</button>
+          <button type="button" class="preset" data-p="synthese">⚖️ Synthèse</button>
+          <button type="button" class="preset" data-p="contradictions">🔍 Contradictions</button>
+          <button type="button" class="preset" data-p="parties">📇 Parties &amp; pièces</button>
+        </div>
+        <form id="form" class="ask">
+          <textarea id="input" class="q" rows="1" placeholder="Écrivez votre question…"></textarea>
+          <button type="submit" id="send" class="btn-send" title="Envoyer">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4 20-7z"/></svg>
+          </button>
+        </form>
+        <div class="composer-hint">Les réponses citent leurs sources et doivent être vérifiées par un professionnel du droit.</div>
+      </div>
+    </section>
+
+    <!-- Affaires (admin) -->
+    <section id="view-admin" class="view" hidden>
+      <div class="admin-scroll"><div class="admin-inner">
+        <div class="create">
+          <h2>Nouvelle affaire</h2>
+          <p class="sub">Liez une affaire à un dossier de votre Mac. Il sera indexé et resynchronisé automatiquement à chaque changement de fichier.</p>
+          <div class="field"><label>Nom de l'affaire</label><input id="new-name" placeholder="ex : Dupont c/ Martin"></div>
+          <div class="field"><label>Chemin du dossier</label><input id="new-path" class="mono" placeholder="/Users/vous/Documents/Dossiers/Dupont"></div>
+          <div class="foot">
+            <span class="hint">Astuce : dans le Finder, ⌥ + clic droit sur le dossier → « Copier … comme nom de chemin ».</span>
+            <button class="btn primary" onclick="createAffaire()">Créer &amp; indexer</button>
+          </div>
+        </div>
+        <div id="affaires-list"><div class="empty">chargement…</div></div>
+      </div></div>
+    </section>
+  </main>
+</div>
+
+<!-- Librairies vendorées localement (aucun appel réseau externe) -->
+<script src="vendor/marked.min.js"></script>
+<script src="vendor/purify.min.js"></script>
+<!-- Code applicatif (render.js avant app.js : il expose renderMarkdown/escapeHtml) -->
+<script src="render.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
