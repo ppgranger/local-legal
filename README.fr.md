@@ -2,7 +2,7 @@
 
 # local-legal : l'assistant juridique IA qui tourne sur votre machine
 
-**IA à récupération augmentée pour cabinets d'avocats. Elle lit les pièces de vos dossiers, répond en citant ses sources à la page près, et rien ne quitte votre ordinateur.**
+**IA open source à récupération augmentée pour cabinets d'avocats. Elle lit les pièces de vos dossiers, répond en citant ses sources à la page près, et rien ne quitte votre ordinateur.**
 
 English: [README.md](README.md) · Projet compagnon : [local-legal-ref](https://github.com/ppgranger/local-legal-ref)
 
@@ -10,7 +10,7 @@ English: [README.md](README.md) · Projet compagnon : [local-legal-ref](https://
 ![Aucun cloud : les pièces ne sont jamais envoyées à un tiers](https://img.shields.io/badge/cloud-aucun-1f2a44?style=for-the-badge)
 ![Secret professionnel préservé par construction](https://img.shields.io/badge/secret%20professionnel-préservé-6b46c1?style=for-the-badge)
 
-![Licence réservée aux avocats et élèves avocats français](https://img.shields.io/badge/licence-avocats%20français-critical)
+![Distribué sous licence GNU Affero General Public License version 3](https://img.shields.io/badge/licence-AGPL--3.0-blue)
 ![100 tests automatisés au vert](https://img.shields.io/badge/tests-100%20passing-brightgreen)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-3776ab)
 ![Backend FastAPI asynchrone](https://img.shields.io/badge/FastAPI-async-009688)
@@ -64,11 +64,6 @@ secret à un tiers. Alors c'est le modèle qui vient aux pièces.
 > professionnelle.
 >
 > **Si vous avez un problème juridique, consultez un avocat.**
->
-> **Qui a le droit de s'en servir.** La licence est réservée aux avocats et
-> élèves avocats français, pour leurs études et leurs propres dossiers. La
-> revente, l'exploitation commerciale, la redistribution et la réutilisation sont
-> interdites. Voir [Licence](#licence).
 
 ---
 
@@ -598,36 +593,20 @@ base perdue se reconstruit par réindexation.
 
 ## Licence
 
-**[Licence propre au projet, réservée aux avocats et élèves avocats
-français](LICENSE).** Ce n'est pas de l'open source, ni du « source-available »
-au sens habituel : elle restreint à la fois qui peut utiliser le logiciel et ce
-qui peut en être fait.
+**[GNU Affero General Public License v3.0](LICENSE).** Logiciel libre : vous
+pouvez l'utiliser à toutes fins, l'étudier, le modifier et le partager, y compris
+commercialement.
 
-**Qui.** Les personnes inscrites à un barreau français (avocats, y compris
-honoraires, et avocats exerçant en France sous le titre d'un autre État membre de
-l'UE), les élèves avocats inscrits en CRFPA ou en École des avocats, et les
-structures d'exercice pour les dossiers traités par ces avocats. Personne
-d'autre, pas même à des fins d'évaluation ou de test.
+La contrepartie est la réciprocité. Si vous distribuez une version modifiée, vous
+devez publier votre source sous AGPL également. La clause Affero étend cela à
+l'usage en réseau : **si vous faites tourner une version modifiée comme service
+accessible à des tiers, vous leur devez le source**, même sans jamais leur
+remettre de copie. C'est l'article 13, et c'est la raison de préférer l'AGPL à la
+GPL simple. Un outil dont tout l'argument est d'être auditable ne devrait pas
+pouvoir être forké en produit hébergé fermé.
 
-**Quoi.** L'exécuter, le copier pour son propre usage et le modifier, pour ses
-propres dossiers (exercice rémunéré compris) et pour ses études, sa formation ou
-sa recherche.
-
-**Ce qui est interdit.** La revente, la location, la sous-licence, toute cession.
-L'exploitation commerciale du logiciel lui-même : le proposer comme produit,
-comme service en ligne, comme prestation d'hébergement ou d'intégration, ou
-l'inclure dans une offre facturée à un tiers. La redistribution ou la
-publication, y compris sur un dépôt public. La réutilisation de tout ou partie du
-code dans un autre projet. L'usage comme données d'entraînement ou d'évaluation
-d'un modèle d'apprentissage automatique.
-
-La frontière entre « usage commercial interdit » et « vous pouvez vous en servir
-dans votre exercice rémunéré » est tracée à dessein : ce qui est interdit, c'est
-de vendre le logiciel ou son accès, pas d'exercer sa profession avec.
-
-Le texte français du fichier [LICENSE](LICENSE) fait foi ; une traduction
-anglaise le suit pour information. C'est une licence sur mesure : faites-la
-relire avant de vous fier à sa portée exacte.
+Copyright (c) 2026 ppgranger. Ce programme est fourni sans aucune garantie ; voir
+les articles 15 et 16 de la [LICENSE](LICENSE).
 
 ---
 
@@ -636,6 +615,7 @@ souveraine · intelligence artificielle cabinet d'avocats · RAG juridique ·
 recherche documentaire juridique · droit français · Légifrance · jurisprudence ·
 code civil · code pénal · legaltech · secret professionnel · confidentialité ·
 RGPD · auto-hébergé · analyse de documents · OCR · Ollama · Mistral · pgvector ·
-PostgreSQL · FastAPI · macOS · Apple Silicon</sub>
+PostgreSQL · FastAPI · macOS · Apple Silicon · logiciel libre · open source ·
+AGPL</sub>
 
 <a href="#top">Revenir en haut</a>

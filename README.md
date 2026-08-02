@@ -2,7 +2,7 @@
 
 # local-legal: a private AI legal assistant that runs on your own machine
 
-**Retrieval-augmented AI for law firms. It reads your case files, answers with citations down to the page, and nothing ever leaves your computer.**
+**Open source retrieval-augmented AI for law firms. It reads your case files, answers with citations down to the page, and nothing ever leaves your computer.**
 
 Français : [README.fr.md](README.fr.md) · Companion project: [local-legal-ref](https://github.com/ppgranger/local-legal-ref)
 
@@ -10,7 +10,7 @@ Français : [README.fr.md](README.fr.md) · Companion project: [local-legal-ref]
 ![No cloud: case documents are never sent to a third party](https://img.shields.io/badge/cloud-none-1f2a44?style=for-the-badge)
 ![Legal professional privilege preserved by design](https://img.shields.io/badge/privilege-preserved-6b46c1?style=for-the-badge)
 
-![Licence restricted to French lawyers and trainee lawyers](https://img.shields.io/badge/licence-French%20lawyers%20only-critical)
+![Licensed under the GNU Affero General Public License version 3](https://img.shields.io/badge/licence-AGPL--3.0-blue)
 ![100 automated tests passing](https://img.shields.io/badge/tests-100%20passing-brightgreen)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-3776ab)
 ![FastAPI async backend](https://img.shields.io/badge/FastAPI-async-009688)
@@ -61,11 +61,6 @@ model comes to the documents instead.
 > responsibility.
 >
 > **If you have a legal problem, consult a lawyer.**
->
-> **Who may use this.** The licence is restricted to French *avocats* and
-> trainee lawyers, for their own studies and their own matters. Resale,
-> commercial exploitation, redistribution and reuse are prohibited. See
-> [Licence](#licence).
 
 ---
 
@@ -576,34 +571,19 @@ lost database can be rebuilt by reindexing.
 
 ## Licence
 
-**[Custom licence, restricted to French lawyers and trainee lawyers](LICENSE).**
-This is not open source, and not source-available in the usual sense either. It
-restricts both who may use the software and what they may do with it.
+**[GNU Affero General Public License v3.0](LICENSE).** Free software: you may use
+it for any purpose, study it, modify it, and share it, including commercially.
 
-**Who may use it.** Members of a French bar (*avocats*, including honorary
-members and EU lawyers practising in France under their home title), trainee
-lawyers enrolled at a CRFPA or an École des avocats, and practice entities for
-matters handled by those lawyers. Nobody else, including for evaluation or
-testing.
+The condition is reciprocity. Distribute a modified version and you must release
+your source under the AGPL too. The Affero clause extends that to network use:
+**if you run a modified version as a service that others interact with over a
+network, you owe them its source**, even though you never hand out a copy. That
+is section 13, and it is the reason for choosing the AGPL over the plain GPL. A
+tool whose whole argument is that it can be audited should not be forkable into a
+closed hosted product.
 
-**What they may do.** Run it, copy it for their own use, and modify it, for their
-own matters (paid practice included) and for their own studies, training or
-research.
-
-**What is prohibited.** Resale, rental, sublicensing or transfer. Commercial
-exploitation of the software itself: offering it as a product, an online service,
-a hosting or integration service, or bundling it into anything billed to a third
-party. Redistribution or publication, including to a public repository. Reuse of
-any part of the code in another project. Use as training or evaluation data for a
-machine learning model.
-
-The line between "commercial use is prohibited" and "you may use it in your paid
-practice" is drawn deliberately: what is forbidden is selling the software or
-access to it, not practising law with it.
-
-The French text of the [LICENSE](LICENSE) file governs; an English translation
-follows it for information. The licence is a bespoke instrument, so have it
-reviewed before relying on its exact scope.
+Copyright (c) 2026 ppgranger. This program comes with absolutely no warranty; see
+sections 15 and 16 of the [LICENSE](LICENSE).
 
 ---
 
@@ -611,6 +591,7 @@ reviewed before relying on its exact scope.
 LLM · on-premise AI · self-hosted AI · legal RAG · retrieval augmented generation
 · French law · Légifrance · case law search · law firm software · legaltech ·
 professional privilege · confidentiality · GDPR · document analysis · OCR ·
-Ollama · Mistral · pgvector · PostgreSQL · FastAPI · macOS · Apple Silicon</sub>
+Ollama · Mistral · pgvector · PostgreSQL · FastAPI · macOS · Apple Silicon ·
+open source · AGPL</sub>
 
 <a href="#top">Back to top</a>

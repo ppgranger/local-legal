@@ -10,6 +10,6 @@ target-version = "py312"
 extend-exclude = ["backend/.venv"]
 
 [tool.ruff.lint]
-# E/F: pyflakes/pycodestyle, I: tri des imports, UP: modernisation, B: bugbear
+# E/F: pyflakes/pycodestyle, I: import sorting, UP: modernisation, B: bugbear
 select = ["E", "F", "I", "UP", "B"]
-ignore = ["E501"]  # longueur de ligne gérée par le formateur, pas bloquante
+ignore = ["E501"]  # line length is the formatter's job, not a blocking error
