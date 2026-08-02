@@ -1,123 +1,218 @@
-# PolyForm Noncommercial License 1.0.0
+# Licence local-legal : usage réservé aux avocats et élèves avocats français
 
-<https://polyformproject.org/licenses/noncommercial/1.0.0>
+Version 1.0, 2 août 2026
+Copyright (c) 2026 ppgranger, https://github.com/ppgranger/local-legal
 
-Required Notice: Copyright ppgranger (https://github.com/ppgranger/local-legal)
+Ceci n'est **pas** une licence open source au sens de l'Open Source Initiative,
+ni une licence libre au sens de la Free Software Foundation : elle restreint à la
+fois les personnes autorisées à utiliser le logiciel et les usages qu'elles
+peuvent en faire. Le code est publié pour être lu, audité et exécuté par un
+public déterminé, pas pour être réutilisé librement.
 
-## Acceptance
-
-In order to get any license under these terms, you must agree to them as both
-strict obligations and conditions to all your licenses.
-
-## Copyright License
-
-The licensor grants you a copyright license for the software to do everything
-you might do with the software that would otherwise infringe the licensor's
-copyright in it for any permitted purpose. However, you may only distribute the
-software according to Distribution License and make changes or new works based
-on the software according to Changes and New Works License.
-
-## Distribution License
-
-The licensor grants you an additional copyright license to distribute copies of
-the software. Your license to distribute covers distributing the software with
-changes and new works permitted by Changes and New Works License.
-
-## Notices
-
-You must ensure that anyone who gets a copy of any part of the software from you
-also gets a copy of these terms or the URL for them above, as well as copies of
-any plain-text lines beginning with Required Notice: that the licensor provided
-with the software. For example:
-
-> Required Notice: Copyright ppgranger (https://github.com/ppgranger/local-legal)
-
-## Changes and New Works License
-
-The licensor grants you an additional copyright license to make changes and new
-works based on the software for any permitted purpose.
-
-## Patent License
-
-The licensor grants you a patent license for the software that covers patent
-claims the licensor can license, or becomes able to license, that you would
-infringe by using the software.
-
-## Noncommercial Purposes
-
-Any noncommercial purpose is a permitted purpose.
-
-## Personal Uses
-
-Personal use for research, experiment, and testing for the benefit of public
-knowledge, personal study, private entertainment, hobby projects, amateur
-pursuits, or religious observance, without any anticipated commercial
-application, is use for a permitted purpose.
-
-## Noncommercial Organizations
-
-Use by any charitable organization, educational institution, public research
-organization, public safety or health organization, environmental protection
-organization, or government institution is use for a permitted purpose
-regardless of the source of funding or obligations resulting from the funding.
-
-## Fair Use
-
-You may have "fair use" rights for the software under the law. These terms do
-not limit them.
-
-## No Other Rights
-
-These terms do not allow you to sublicense or transfer any of your licenses to
-anyone else, or prevent the licensor from granting licenses to anyone else.
-These terms do not imply any other licenses.
-
-## Patent Defense
-
-If you make any written claim that the software infringes or contributes to
-infringement of any patent, your patent license for the software granted under
-these terms ends immediately. If your company makes such a claim, your patent
-license ends immediately for work on behalf of your company.
-
-## Violations
-
-The first time you are notified in writing that you have violated any of these
-terms, or done anything with the software not covered by your licenses, your
-licenses can nonetheless continue if you come into full compliance with these
-terms, and take practical steps to correct past violations, within 32 days of
-receiving notice. Otherwise, all your licenses end immediately.
-
-## No Liability
-
-As far as the law allows, the software comes as is, without any warranty or
-condition, and the licensor will not be liable to you for any damages arising
-out of these terms or the use or nature of the software, under any kind of legal
-claim.
-
-## Definitions
-
-The **licensor** is the individual or entity offering these terms, and the
-**software** is the software the licensor makes available under these terms.
-
-**You** refers to the individual or entity agreeing to these terms.
-
-**Your company** is any legal entity, sole proprietorship, or other kind of
-organization that you work for, plus all organizations that have control over,
-are under the control of, or are under common control with that organization.
-**Control** means ownership of substantially all the assets of an entity, or the
-power to direct its management and policies by vote, contract, or otherwise.
-Control can be direct or indirect.
-
-**Your licenses** are all the licenses granted to you for the software under
-these terms.
-
-**Use** means anything you do with the software requiring one of your licenses.
+La version française fait foi. An English translation follows, for information
+only.
 
 ---
 
-## Commercial use
+## 1. Définitions
 
-Commercial use is not granted by these terms. If you want to run local-legal in
-a commercial setting — a law firm's paid practice, a product, a paid service —
-open an issue at <https://github.com/ppgranger/local-legal/issues> to discuss a
-separate licence.
+**Le Logiciel** désigne le code source de local-legal, sa documentation, ses
+fichiers de configuration et toute œuvre dérivée.
+
+**Le Concédant** désigne le titulaire des droits d'auteur nommé ci-dessus.
+
+**Bénéficiaire** désigne exclusivement :
+
+- **a)** toute personne inscrite à un barreau français en qualité d'avocat, y
+  compris les avocats honoraires et les avocats exerçant en France sous un titre
+  professionnel d'un autre État membre de l'Union européenne ;
+- **b)** tout élève avocat inscrit dans un centre régional de formation
+  professionnelle d'avocats (CRFPA) ou dans une École des avocats, ainsi que
+  tout titulaire du CRFPA en cours d'obtention du CAPA ;
+- **c)** toute structure d'exercice (cabinet individuel, association, SCP, SELARL,
+  AARPI ou toute autre forme) **dont l'usage se limite aux dossiers traités par
+  les avocats mentionnés au a)** qui y exercent.
+
+Toute autre personne, physique ou morale, n'est pas Bénéficiaire et ne dispose
+d'aucun droit d'usage sur le Logiciel.
+
+**Usage Autorisé** désigne :
+
+- **a)** l'usage par un Bénéficiaire pour les besoins de ses propres dossiers,
+  y compris dans le cadre de son exercice professionnel rémunéré ;
+- **b)** l'usage par un Bénéficiaire pour ses études, sa formation ou sa
+  recherche personnelle ;
+- **c)** la modification du Logiciel par un Bénéficiaire pour ses propres besoins
+  relevant du a) ou du b).
+
+---
+
+## 2. Concession
+
+Le Concédant accorde à chaque Bénéficiaire, à titre gratuit, non exclusif, non
+transférable et révocable, le droit d'exécuter, de copier pour son propre usage,
+et de modifier le Logiciel, **dans la limite de l'Usage Autorisé et pour la seule
+durée pendant laquelle il conserve la qualité de Bénéficiaire**.
+
+Aucun autre droit n'est concédé. En particulier, aucune concession n'est faite
+par implication, préclusion ou autrement.
+
+---
+
+## 3. Interdictions
+
+Sont interdits, sans autorisation écrite préalable et distincte du Concédant :
+
+1. **La revente**, la location, le prêt, la sous-licence ou toute cession du
+   Logiciel, à titre onéreux ou gratuit.
+2. **L'exploitation commerciale** du Logiciel en tant que tel : le proposer comme
+   produit, comme service en ligne, comme prestation d'hébergement ou
+   d'intégration, ou l'inclure dans une offre facturée à un tiers. L'usage par un
+   Bénéficiaire sur ses propres dossiers, même facturés à son client, n'est pas
+   visé par la présente interdiction : ce qui est interdit, c'est de vendre le
+   Logiciel ou son accès, pas d'exercer sa profession avec.
+3. **La redistribution**, la publication ou la mise à disposition du Logiciel ou
+   d'une œuvre dérivée, sous quelque forme et par quelque moyen que ce soit, y
+   compris sur un dépôt public.
+4. **La réutilisation** de tout ou partie du code dans un autre projet, produit
+   ou service, y compris à titre non commercial.
+5. **L'usage comme données d'entraînement** ou d'évaluation d'un modèle
+   d'apprentissage automatique, ainsi que toute extraction automatisée du dépôt à
+   cette fin.
+6. L'usage par toute personne qui n'est pas Bénéficiaire au sens de l'article 1,
+   y compris à des fins d'évaluation, de démonstration ou de test.
+
+---
+
+## 4. Absence de garantie
+
+Le Logiciel est fourni **« en l'état »**, sans garantie d'aucune sorte, expresse
+ou implicite, notamment sans garantie de qualité marchande, d'adéquation à un
+usage particulier, d'exactitude, d'exhaustivité, d'actualité du droit restitué,
+ni d'absence de contrefaçon.
+
+---
+
+## 5. Absence de responsabilité et rôle du professionnel
+
+**Le Logiciel ne fournit pas de conseil juridique.** Il produit des synthèses
+générées par un modèle de langage, qui peuvent être fausses, incomplètes,
+périmées ou fondées sur une source mal interprétée, y compris lorsqu'elles
+paraissent assurées et correctement sourcées.
+
+Son usage **ne dispense en aucun cas** de l'analyse, de la vérification et du
+jugement d'un professionnel du droit qualifié. Toute production du Logiciel doit
+être contrôlée contre les sources citées avant d'être utilisée, communiquée ou
+invoquée.
+
+Le Bénéficiaire reste **seul responsable** de tout acte accompli sur le fondement
+d'une production du Logiciel, notamment au regard de ses obligations
+déontologiques, de son devoir de conseil et de sa responsabilité civile
+professionnelle.
+
+Dans la limite permise par la loi, le Concédant ne saurait être tenu responsable
+d'aucun dommage, direct ou indirect, matériel ou immatériel, notamment de toute
+perte de chance, perte de données, condamnation, sanction disciplinaire ou
+préjudice résultant d'une erreur, d'une omission ou d'une hallucination du
+Logiciel, ni de son indisponibilité.
+
+Rien dans la présente licence ne crée de relation avocat-client entre le
+Concédant et le Bénéficiaire, ni n'engage la responsabilité professionnelle du
+Concédant.
+
+---
+
+## 6. Résiliation
+
+Les droits concédés cessent **de plein droit et immédiatement** :
+
+- lorsque le Bénéficiaire perd cette qualité, notamment par omission,
+  radiation ou fin de la formation ;
+- en cas de manquement à l'un des articles 1 à 3.
+
+À la cessation, le Bénéficiaire supprime toute copie du Logiciel en sa
+possession. Les articles 4 et 5 survivent à la résiliation.
+
+---
+
+## 7. Droit applicable
+
+La présente licence est régie par le droit français. Tout litige relève de la
+compétence des tribunaux français.
+
+---
+
+## 8. Autres usages
+
+Toute personne qui n'est pas Bénéficiaire, ou tout Bénéficiaire souhaitant un
+usage sortant de l'Usage Autorisé, doit solliciter une licence distincte en
+ouvrant une issue sur https://github.com/ppgranger/local-legal/issues.
+
+---
+---
+
+# English translation (for information only)
+
+The French text above prevails in case of any discrepancy.
+
+**1. Definitions.** *The Software* means the local-legal source code, its
+documentation, configuration files and any derivative work. *The Licensor* is the
+copyright holder named above. An *Eligible User* is exclusively: (a) a person
+admitted to a French bar as an *avocat*, including honorary members and lawyers
+practising in France under the professional title of another EU member state;
+(b) a trainee lawyer enrolled at a French regional bar school (CRFPA / École des
+avocats), or a CRFPA holder working towards the CAPA; (c) a practice entity, but
+only for matters handled by the lawyers described in (a) who practise within it.
+Nobody else is an Eligible User or holds any right to use the Software.
+*Permitted Use* means use by an Eligible User for their own matters, including in
+their paid professional practice; for their own studies, training or personal
+research; and modification of the Software for those purposes.
+
+**2. Grant.** The Licensor grants each Eligible User a free, non-exclusive,
+non-transferable and revocable right to run, copy for their own use, and modify
+the Software, limited to Permitted Use and only for as long as they remain an
+Eligible User. No other right is granted, by implication or otherwise.
+
+**3. Prohibitions.** Without separate prior written permission: no resale,
+rental, lending, sublicensing or transfer, whether for a fee or free of charge;
+no commercial exploitation of the Software as such, meaning offering it as a
+product, an online service, a hosting or integration service, or including it in
+anything billed to a third party. Use by an Eligible User on their own matters,
+even when billed to their client, is not caught by this: what is forbidden is
+selling the Software or access to it, not practising law with it. Also
+prohibited: redistribution or publication of the Software or any derivative,
+including to a public repository; reuse of any part of the code in another
+project, product or service, including non-commercially; use as training or
+evaluation data for a machine learning model, and any automated scraping of the
+repository for that purpose; and use by anyone who is not an Eligible User,
+including for evaluation, demonstration or testing.
+
+**4. No warranty.** The Software is provided "as is", without warranty of any
+kind, express or implied, including as to merchantability, fitness for a
+particular purpose, accuracy, completeness, or whether the law it returns is
+current.
+
+**5. No liability, and the role of a professional.** The Software does not
+provide legal advice. It produces summaries generated by a language model, which
+may be wrong, incomplete, out of date or based on a misread source, including
+when they read as confident and properly sourced. Using it is never a substitute
+for the analysis, verification and judgement of a qualified legal professional.
+Every output must be checked against the cited sources before being used, shared
+or relied on. The Eligible User remains solely responsible for anything done on
+the basis of an output, including under their professional conduct rules, their
+duty to advise and their professional indemnity obligations. To the extent the
+law allows, the Licensor is not liable for any damage, direct or indirect,
+including loss of opportunity, loss of data, any judgment, disciplinary sanction
+or harm resulting from an error, omission or hallucination of the Software, nor
+for its unavailability. Nothing here creates a lawyer-client relationship with
+the Licensor.
+
+**6. Termination.** The rights granted end automatically and immediately when the
+user ceases to be an Eligible User, or on any breach of sections 1 to 3. On
+termination, all copies must be deleted. Sections 4 and 5 survive.
+
+**7. Governing law.** French law. French courts have jurisdiction.
+
+**8. Other uses.** Anyone who is not an Eligible User, or any Eligible User
+wanting to go beyond Permitted Use, should request a separate licence by opening
+an issue at https://github.com/ppgranger/local-legal/issues.

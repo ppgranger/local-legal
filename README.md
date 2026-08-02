@@ -1,18 +1,34 @@
 <a id="top"></a>
 
-# local-legal
+# local-legal: a private AI legal assistant that runs on your own machine
 
-**A legal assistant that reads your case files and never sends them anywhere.**
+**Retrieval-augmented AI for law firms. It reads your case files, answers with citations down to the page, and nothing ever leaves your computer.**
 
-Français : [README.fr.md](README.fr.md)
+Français : [README.fr.md](README.fr.md) · Companion project: [local-legal-ref](https://github.com/ppgranger/local-legal-ref)
+
+![Runs entirely on your own machine, no cloud service involved](https://img.shields.io/badge/100%25-local-2ea44f?style=for-the-badge)
+![No cloud: case documents are never sent to a third party](https://img.shields.io/badge/cloud-none-1f2a44?style=for-the-badge)
+![Legal professional privilege preserved by design](https://img.shields.io/badge/privilege-preserved-6b46c1?style=for-the-badge)
+
+![Licence restricted to French lawyers and trainee lawyers](https://img.shields.io/badge/licence-French%20lawyers%20only-critical)
+![100 automated tests passing](https://img.shields.io/badge/tests-100%20passing-brightgreen)
+![Python 3.12](https://img.shields.io/badge/python-3.12-3776ab)
+![FastAPI async backend](https://img.shields.io/badge/FastAPI-async-009688)
+![PostgreSQL 16 with the pgvector extension](https://img.shields.io/badge/PostgreSQL-16%20+%20pgvector-336791)
+![Ollama accelerated by the Apple Metal GPU](https://img.shields.io/badge/Ollama-Metal%20GPU-black)
+
+---
+
+![The local-legal interface: a legal question answered from indexed case documents, with clickable sources and an independent verifier that has flagged the answer as unsupported](docs/screenshots/conversation.png)
+
+*An answer grounded in the selected case file, sourced document by document, and audited by a second model. Here the verifier rejected it: the extracts genuinely do not support the conclusion, and it says so instead of sounding confident.*
 
 ---
 
 local-legal is a retrieval-augmented assistant for lawyers. You point it at a
-folder of case documents — PDFs, Word files, scans — and ask questions about
-them in plain language. It answers with citations that link back to the exact
-page of the exact document, and a second model audits every answer before you
-see it.
+folder of case documents (PDFs, Word files, scans) and ask questions about them
+in plain language. It answers with citations that link back to the exact page of
+the exact document, and a second model audits every answer before you see it.
 
 The whole thing runs on your machine. The language model, the embeddings, the
 vector database, the conversation history: all local. There is no API key to
@@ -20,20 +36,36 @@ paste, no account to create, no telemetry, and no request leaving the machine
 unless you explicitly tick the optional web-search box.
 
 That constraint is the point. A lawyer's files are covered by professional
-privilege. Handing them to a hosted service — encrypted, GDPR-compliant, or
-otherwise — means handing custody of privileged material to a third party. So
-the model comes to the documents instead.
+privilege. Handing them to a hosted service, encrypted or GDPR-compliant or
+otherwise, means handing custody of privileged material to a third party. So the
+model comes to the documents instead.
 
-> [!IMPORTANT]
-> **This is a technical proof of concept, not a legal product.**
+> [!CAUTION]
+> ## Read this before anything else
 >
-> local-legal does not give legal advice and is not a substitute for a lawyer.
-> Language models get things wrong, including in ways that read as confident and
-> well-sourced. Every answer must be read, checked against the cited source, and
-> validated by a qualified professional before it is relied on or acted upon.
-> Nothing here creates a lawyer–client relationship, and the author accepts no
-> liability for what is done with it. If you have a legal problem, consult a
-> lawyer.
+> **This is a technical proof of concept. It is not a legal product, and it does
+> not give legal advice.**
+>
+> **Using it never replaces a qualified legal professional.** Whatever it
+> produces is a summary written by a language model. It can be wrong,
+> incomplete, out of date, or built on a source it misread, and it will say so in
+> exactly the same confident, neatly cited tone it uses when it is right. There
+> is no reliable way to tell the two apart by reading the output alone. Every
+> answer has to be checked against the sources it cites, and the judgement stays
+> with a professional.
+>
+> **No liability is accepted for any error.** Not for a wrong answer, a missing
+> exception, a superseded article, an invented citation, or anything done or not
+> done on the strength of one. Nothing here creates a lawyer-client relationship
+> with the author, and it does not engage the author's professional
+> responsibility.
+>
+> **If you have a legal problem, consult a lawyer.**
+>
+> **Who may use this.** The licence is restricted to French *avocats* and
+> trainee lawyers, for their own studies and their own matters. Resale,
+> commercial exploitation, redistribution and reuse are prohibited. See
+> [Licence](#licence).
 
 ---
 
@@ -54,8 +86,8 @@ the model comes to the documents instead.
 
 **Answers grounded in your documents.** Ask a question, tick the cases it should
 search, and the answer comes back with every claim attached to a source. Each
-citation opens the original PDF at the right page — the point is that you can
-check it in one click, not that you take the model's word for it.
+citation opens the original PDF at the right page, so you can check it in one
+click rather than taking the model's word for it.
 
 **A second model audits the first.** Once an answer is drafted, a separate pass
 re-reads it against the retrieved passages and looks for claims the sources do
@@ -70,14 +102,19 @@ Scanned PDFs go through OCR. A watcher picks up files you add or edit later.
 "search everything" default, because in a law firm that would mean surfacing
 another client's file.
 
-**French statute and case law, also local.** An optional companion service
-([local-legal-ref](https://github.com/ppgranger/local-legal-ref)) serves the
-public French legal corpus — codes and court decisions from the DILA open data —
+**French statute and case law, also local.** An optional companion service,
+[local-legal-ref](https://github.com/ppgranger/local-legal-ref), serves the
+public French legal corpus (codes and court decisions from the DILA open data)
 over a local REST API. Articles come back with their date of force, so you can
 see that article 1382 became 1240. See [Légifrance](#legifrance).
 
 **Optional web search.** Off by default. When you turn it on, only your question
-goes out — never document content — and the interface says so plainly.
+goes out, never document content, and the interface says so plainly.
+
+![Choosing which legal source to search: the picker lists only the codes and case-law databases whose vector index is complete](docs/screenshots/sources.png)
+
+*Sources are chosen explicitly. The Légifrance picker lists only what is fully
+indexed, so a half-built index can never be queried by accident.*
 
 ---
 
@@ -103,14 +140,14 @@ flowchart LR
 
 Indexing happens upstream, triggered by the folder watcher:
 
-1. **Extraction** — PDF (native text, or Tesseract OCR for scans), `.docx`,
+1. **Extraction.** PDF (native text, or Tesseract OCR for scans), `.docx`,
    `.txt`, `.md`. Page offsets are kept so citations can link to the right page.
-2. **Legal-aware chunking** — text is cut at natural boundaries (`Article`,
-   `Considérant`, `Attendu que`, `Sur le … moyen`, `PAR CES MOTIFS`…). A short
+2. **Legal-aware chunking.** Text is cut at natural boundaries (`Article`,
+   `Considérant`, `Attendu que`, `Sur le … moyen`, `PAR CES MOTIFS`). A short
    article stays whole; only oversized blocks fall back to a sliding window.
-3. **Embedding** — each chunk goes through `bge-m3` (1024 dimensions) via
-   Ollama, on the GPU, with bounded parallelism.
-4. **Storage** — PostgreSQL/pgvector, with a cosine HNSW index.
+3. **Embedding.** Each chunk goes through `bge-m3` (1024 dimensions) via Ollama,
+   on the GPU, with bounded parallelism.
+4. **Storage.** PostgreSQL/pgvector, with a cosine HNSW index.
 
 ---
 
@@ -133,9 +170,9 @@ sufficient alone, and the failure modes are close to complementary.
 ## Choosing the embedding model
 
 The vector channel is only as good as its encoder, so the choice was measured
-rather than inherited from a generic leaderboard: same 1119 chunks, same 30
-lawyer questions spread over five judgments, same ranking code — only the
-encoder changes.
+rather than inherited from a generic leaderboard. Same 1119 chunks, same 30
+lawyer questions spread over five judgments, same ranking code, only the encoder
+changes.
 
 | Model | Params | Dim | P@5 | P@10 | MRR | Relevant / off-topic gap | Top score on a question with **no answer** |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -144,22 +181,22 @@ encoder changes.
 | **`BAAI/bge-m3`** | 567M | 1024 | 0.853 | 0.790 | 0.946 | **0.262** | **0.445** |
 
 On ranking quality, bge-m3 and e5-large are tied. A paired Wilcoxon test over the
-30 questions puts e5-large ahead by 0.017 on P@10 with `p = 0.389` — not
+30 questions puts e5-large ahead by 0.017 on P@10 with `p = 0.389`, which is not
 significant, and the two agree on 22 questions out of 30. Comparing bge-m3 to
 e5-base would have been unfair anyway: half the size, and the e5-large/e5-base
 gap is real (`p = 0.022`).
 
 What actually separates them is the score scale. Ask something the corpus has no
-answer to — commercial lease rent review, inheritance tax bands — and E5 still
-returns 0.82, the score of a good hit. bge-m3 drops to 0.45. The margin between
-"the file contains the answer" and "the file contains nothing" is 0.041 for E5
-against 0.188 for bge-m3, about 4.6× wider.
+answer to, such as commercial lease rent review or inheritance tax bands, and E5
+still returns 0.82, the score of a good hit. bge-m3 drops to 0.45. The margin
+between "the file contains the answer" and "the file contains nothing" is 0.041
+for E5 against 0.188 for bge-m3, about 4.6 times wider.
 
-It isn't a size problem: e5-large has the same squashed gap as e5-base (0.076 vs
-0.075). It's a family trait — contrastive training compresses the range whatever
-the parameter count. A score that can't tell relevant from off-topic can't
-support a threshold, and in a tool whose grounding guard has to be able to say
-"I found nothing", that's disqualifying.
+It is not a size problem: e5-large has the same squashed gap as e5-base (0.076
+against 0.075). It is a family trait, since contrastive training compresses the
+range whatever the parameter count. A score that cannot tell relevant from
+off-topic cannot support a threshold, and in a tool whose grounding guard has to
+be able to say "I found nothing", that is disqualifying.
 
 Two practical consequences:
 
@@ -167,14 +204,15 @@ Two practical consequences:
   `BAAI/bge-m3` in fp32 produce the same vectors: median cosine 1.0000 (worst
   0.9998) chunk by chunk, and the same top passage 30 times out of 30. Switching
   runtime would need no reindexing.
-- **No prefixes to get wrong.** E5 wants `query: ` / `passage: `, asymmetrically;
-  swapping them raises no error and quietly degrades recall. bge-m3 wants none.
+- **No prefixes to get wrong.** E5 wants `query: ` and `passage: `,
+  asymmetrically; swapping them raises no error and quietly degrades recall.
+  bge-m3 wants none.
 
 **What this bench does not prove.** Ground truth is at document level, not
-passage level, so a chunk from the right judgment isn't necessarily relevant and
-the P@k numbers are optimistic — equally for all three. The corpus was ECHR case
+passage level, so a chunk from the right judgment is not necessarily relevant and
+the P@k numbers are optimistic, equally for all three. The corpus was ECHR case
 law, not codes or statutory instruments. And it measures the vector channel
-alone: in production the hybrid fusion changes the picture, and it's the fusion
+alone: in production the hybrid fusion changes the picture, and it is the fusion
 that catches the exact references none of the three retrieve.
 
 ---
@@ -184,8 +222,8 @@ that catches the exact references none of the three retrieve.
 ## The verification pass
 
 Plenty of assistants "cite sources". Nothing in that guarantees the source says
-what the answer claims it says — which is the risk that matters in law: an
-invented judgment, a misnumbered article, a conclusion the document doesn't
+what the answer claims it says, which is the risk that matters in law: an
+invented judgment, a misnumbered article, a conclusion the document does not
 support.
 
 There are three layers.
@@ -204,13 +242,13 @@ flowchart TB
     E -->|REJECT| SHOW["Answer shown<br/>with defects listed"]
 ```
 
-1. **Grounding guard** — if search returns nothing, or the model answers without
+1. **Grounding guard.** If search returns nothing, or the model answers without
    citing anything, a warning appears immediately.
-2. **Independent verifier** — a second model call with an adversarial system
+2. **Independent verifier.** A second model call with an adversarial system
    prompt ("every claim is false until an extract proves it") gets exactly the
    same context as the writer and returns a structured JSON verdict
-   (`APPROVED` / `REVISE` / `REJECT`) listing defects and their severity.
-3. **Revision loop** — anything marked `REVISE` is rewritten by a reviser held
+   (`APPROVED`, `REVISE` or `REJECT`) listing defects and their severity.
+3. **Revision loop.** Anything marked `REVISE` is rewritten by a reviser held
    strictly to the documents, then audited again, up to `VERIFY_MAX_REVISIONS`
    rounds.
 
@@ -228,7 +266,7 @@ Each answer costs one to three extra model calls. Turn it off with
 
 ```mermaid
 flowchart LR
-    subgraph HOST["macOS — native (Metal GPU)"]
+    subgraph HOST["macOS, native (Metal GPU)"]
         OLL["Ollama<br/>generation + embeddings"]
         FILES["Case folders<br/>($HOME mounted)"]
     end
@@ -242,13 +280,13 @@ flowchart LR
     BE -->|reads / watches| FILES
 ```
 
-One model runtime, and it's native. Ollama is the only component that needs the
-Metal GPU, and it serves both generation and embeddings — so there's a single
+One model runtime, and it is native. Ollama is the only component that needs the
+Metal GPU, and it serves both generation and embeddings, so there is a single
 place to manage, update and watch models.
 
 | Component | Where | Role |
 |---|---|---|
-| **Ollama** | native | LLM (`mistral-small3.2`) and embeddings (`bge-m3`) on the GPU, 10-20× CPU. Reached over `host.docker.internal`. |
+| **Ollama** | native | LLM (`mistral-small3.2`) and embeddings (`bge-m3`) on the GPU, 10 to 20 times CPU speed. Reached over `host.docker.internal`. |
 | **FastAPI backend** | Docker | Serves the frontend, indexes (OCR included), watches folders. ~530 MB image, no torch. |
 | **PostgreSQL + pgvector** | Docker | One ACID database for all state: vectors (HNSW), cases, index state, conversations. |
 
@@ -256,14 +294,14 @@ A few deliberate choices:
 
 - **Folder watching** uses polling in the container (`WATCH_MODE=polling`, ~15s)
   rather than filesystem events. That dates from host events not propagating
-  into the container; re-measured since, they do propagate on current Docker
+  into the container. Re-measured since, they do propagate on current Docker
   Desktop, so polling is now a conservative default rather than a necessity.
-- **No frontend build step** — a static page served by the backend
+- **No frontend build step.** A static page served by the backend
   (`index.html`, `styles.css`, `render.js`, `app.js`). `marked` and `DOMPurify`
   are vendored locally, so the UI makes no network calls and works offline.
-- **Embedding-model consistency** — the (model, dimension) pair is recorded in
+- **Embedding-model consistency.** The (model, dimension) pair is recorded in
   the database. If it changes at startup the index is wiped and rebuilt
-  automatically, because two models don't share a vector space and mixing them
+  automatically, because two models do not share a vector space and mixing them
   would corrupt search silently.
 
 ---
@@ -280,7 +318,7 @@ use it.
 |---|---|---|
 | Machine | Apple Silicon Mac (M1 or later) | M1 Pro/Max or later |
 | Unified memory | 16 GB, with a smaller chat model | **32 GB** |
-| Free disk | ~35 GB | 50 GB+ |
+| Free disk | ~35 GB | 50 GB or more |
 
 **Why Apple Silicon.** Ollama runs natively on the host so it can use the Metal
 GPU; Docker Desktop does not pass the GPU through to a container. On an Intel
@@ -288,8 +326,8 @@ Mac everything still works, but generation falls back to CPU and becomes slow
 enough to be unpleasant. Linux with an NVIDIA GPU is not supported out of the
 box, though nothing in the design prevents it.
 
-**Why 32 GB.** macOS caps the GPU working set at roughly 75% of physical memory
-— about 24 GB on a 32 GB machine. The 15 GB model plus its KV cache fits there
+**Why 32 GB.** macOS caps the GPU working set at roughly 75% of physical memory,
+about 24 GB on a 32 GB machine. The 15 GB model plus its KV cache fits there
 with room to spare. On 16 GB the cap is ~12 GB and the default model does not
 fit; set `CHAT_MODEL` to something smaller (`ministral-3:8b`, `mistral:7b`) and
 expect weaker reasoning.
@@ -299,13 +337,13 @@ expect weaker reasoning.
 ```
 mistral-small3.2  Q4_K_M      15 GB    chat + verification
 bge-m3                       1.2 GB    embeddings
-backend image                532 MB    no torch — Ollama serves every model
+backend image                532 MB    no torch, Ollama serves every model
 pgvector/pgvector:pg16       640 MB
 Postgres data                          grows with your corpus
 ```
 
 The optional Légifrance service is separate and much larger: its database is
-**22 GB** on this machine with seven codes and one case-law fond indexed. Skip
+**22 GB** on this machine with seven codes and one case-law source indexed. Skip
 it if you only care about your own documents.
 
 ---
@@ -334,8 +372,8 @@ open http://localhost:8000
 There is also `install.command`, a double-clickable script that does the same
 thing and checks its prerequisites as it goes.
 
-OCR (Tesseract with French data, plus Poppler) ships inside the backend image —
-nothing to install on the host.
+OCR (Tesseract with French data, plus Poppler) ships inside the backend image,
+so there is nothing to install on the host.
 
 **First run.** The database starts empty. local-legal ships no sample corpus and
 no demo case; the first case is the one you create, by pointing it at a folder
@@ -351,25 +389,24 @@ on your machine.
 project that ingests the DILA open-data dumps of French law and exposes them
 over a local REST API. local-legal talks to it over HTTP and never touches its
 database or its models. The corpus is public law, so nothing confidential is
-involved — but it stays local anyway.
+involved, but it stays local anyway.
 
 Two design decisions are worth knowing about.
 
-**Only fully indexed sources are offered.** Vector indexing is per-code and
-takes a long time, so the picker lists a code only once its index is complete.
-Anything you cannot search properly, you cannot select — which is why the search
-can be unconditionally hybrid with no mode to configure. A code missing from the
-list is not broken; it is not ready yet.
+**Only fully indexed sources are offered.** Vector indexing is per-code and takes
+a long time, so the picker lists a code only once its index is complete. Anything
+you cannot search properly, you cannot select, which is why the search can be
+unconditionally hybrid with no mode to configure. A code missing from the list is
+not broken; it is not ready yet.
 
-**Every search is pinned to the law in force today.** Without that bound the
-DILA corpus also returns law that has been enacted but is not yet applicable.
-Measured on "notification of the right to remain silent in police custody": the
-top three hits came from the November 2025 recodification of the Code of
-Criminal Procedure, which takes effect on 1 January 2029. Relevant, and wrong.
-With the bound, article 63-1 — the text that actually applies — comes first. A
-deferred repeal is deliberately kept: that text still applies today. You can
-also ask for a specific date, to see the law as it stood at the time of the
-facts.
+**Every search is pinned to the law in force today.** Without that bound the DILA
+corpus also returns law that has been enacted but is not yet applicable. Measured
+on "notification of the right to remain silent in police custody": the top three
+hits came from the November 2025 recodification of the Code of Criminal
+Procedure, which takes effect on 1 January 2029. Relevant, and wrong. With the
+bound, article 63-1, the text that actually applies, comes first. A deferred
+repeal is deliberately kept, since that text still applies today. You can also
+ask for a specific date, to see the law as it stood at the time of the facts.
 
 ---
 
@@ -429,8 +466,8 @@ transaction that is always rolled back, so `pytest` cannot damage your index.
 
 Yes. The model, the embeddings, the vector store and the history are all local.
 The one exception is web search, which is strictly opt-in: when you tick it, only
-your question goes to DuckDuckGo — never document content — and the interface
-says so.
+your question goes to DuckDuckGo, never document content, and the interface says
+so.
 </details>
 
 <details>
@@ -438,8 +475,8 @@ says so.
 
 <br/>
 
-Once installed — Ollama models pulled, Docker images built — yes, completely.
-There are no network calls in normal operation.
+Once installed, with Ollama models pulled and Docker images built, yes,
+completely. There are no network calls in normal operation.
 </details>
 
 <details>
@@ -451,8 +488,8 @@ The risk is never zero with a language model. local-legal attacks it on three
 fronts: the system prompt forbids answering from anything but the supplied
 extracts, a guard flags any unsourced answer, and an independent verifier audits
 every answer against the documents before it is shown
-([details](#verification)). The verdict is displayed — and the whole thing
-remains something a qualified professional has to validate.
+([details](#verification)). The verdict is displayed, and the whole thing remains
+something a qualified professional has to validate.
 </details>
 
 <details>
@@ -479,7 +516,7 @@ something smaller, point `CHAT_MODEL` at `ministral-3:8b` or `mistral:7b`. See
 
 <br/>
 
-Yes — `CHAT_MODEL` for generation, `EMBED_MODEL` for embeddings, anything Ollama
+Yes. `CHAT_MODEL` for generation, `EMBED_MODEL` for embeddings, anything Ollama
 serves. Changing the embedding model rebuilds the index automatically and
 cleanly.
 </details>
@@ -490,7 +527,7 @@ cleanly.
 <br/>
 
 Nothing to run: open-weight models, no paid API, your hardware is the only cost.
-The licence is noncommercial though — see [Licence](#licence).
+The licence is noncommercial though, so see [Licence](#licence).
 </details>
 
 <details>
@@ -512,24 +549,24 @@ GPU, inotify-based watching), but that path is untested here.
 This is a solid prototype, not a multi-seat product. Roughly in order of
 proximity:
 
-- **Authentication** — wire up a standard identity provider (OIDC/SSO) before
+- **Authentication.** Wire up a standard identity provider (OIDC/SSO) before
   exposing anything to a network.
-- **Audit trail** — log which corpus version and which sources produced each
+- **Audit trail.** Log which corpus version and which sources produced each
   answer, timestamped. Needed for the documentation of AI involvement that the
   EU AI Act requires for high-risk uses (August 2026).
-- **Explicit human sign-off** — a "validated by a lawyer" state on each exchange
+- **Explicit human sign-off.** A "validated by a lawyer" state on each exchange
   before export or filing to the client record.
-- **Better OCR** — image preprocessing (deskew, binarisation) for poor scans.
-- **Reranking (optional)** — a cross-encoder would order long-question results
-  more finely. Left out for now: it would bring torch back (~4 GB) and a second
+- **Better OCR.** Image preprocessing (deskew, binarisation) for poor scans.
+- **Reranking, optional.** A cross-encoder would order long-question results more
+  finely. Left out for now: it would bring torch back (~4 GB) and a second
   runtime, and [bge-m3 already separates cleanly](#embeddings). Worth revisiting
   if badly ranked passages show up in practice.
-- **Multi-user** — PostgreSQL already handles concurrency; what's missing is
-  per-user data isolation and inference scaling (Ollama serialises generations,
+- **Multi-user.** PostgreSQL already handles concurrency; what is missing is
+  per-user data isolation and inference scaling. Ollama serialises generations,
   so this means several instances or GPUs, and a dedicated `OLLAMA_HOST` for
-  indexing).
+  indexing.
 
-**Backups** — all persistent state lives in one database, so a `pg_dump` of the
+**Backups.** All persistent state lives in one database, so a `pg_dump` of the
 `pg_data` volume is enough. The source PDFs and Word files remain the truth: a
 lost database can be rebuilt by reindexing.
 
@@ -539,12 +576,41 @@ lost database can be rebuilt by reindexing.
 
 ## Licence
 
-[PolyForm Noncommercial 1.0.0](LICENSE). You may use, modify and share this
-freely for noncommercial purposes — personal use, study, research, non-profits,
-public institutions. Commercial use is not granted; if you want it, open an
-issue.
+**[Custom licence, restricted to French lawyers and trainee lawyers](LICENSE).**
+This is not open source, and not source-available in the usual sense either. It
+restricts both who may use the software and what they may do with it.
 
-Note that this is **source-available, not open source** in the OSI sense: a
-licence that restricts the field of use does not meet that definition. The
-source is there to be read, audited and run — which for a tool handling
-privileged material is the property that matters.
+**Who may use it.** Members of a French bar (*avocats*, including honorary
+members and EU lawyers practising in France under their home title), trainee
+lawyers enrolled at a CRFPA or an École des avocats, and practice entities for
+matters handled by those lawyers. Nobody else, including for evaluation or
+testing.
+
+**What they may do.** Run it, copy it for their own use, and modify it, for their
+own matters (paid practice included) and for their own studies, training or
+research.
+
+**What is prohibited.** Resale, rental, sublicensing or transfer. Commercial
+exploitation of the software itself: offering it as a product, an online service,
+a hosting or integration service, or bundling it into anything billed to a third
+party. Redistribution or publication, including to a public repository. Reuse of
+any part of the code in another project. Use as training or evaluation data for a
+machine learning model.
+
+The line between "commercial use is prohibited" and "you may use it in your paid
+practice" is drawn deliberately: what is forbidden is selling the software or
+access to it, not practising law with it.
+
+The French text of the [LICENSE](LICENSE) file governs; an English translation
+follows it for information. The licence is a bespoke instrument, so have it
+reviewed before relying on its exact scope.
+
+---
+
+<sub>**Topics:** AI legal assistant · legal AI for lawyers · local LLM · private
+LLM · on-premise AI · self-hosted AI · legal RAG · retrieval augmented generation
+· French law · Légifrance · case law search · law firm software · legaltech ·
+professional privilege · confidentiality · GDPR · document analysis · OCR ·
+Ollama · Mistral · pgvector · PostgreSQL · FastAPI · macOS · Apple Silicon</sub>
+
+<a href="#top">Back to top</a>
