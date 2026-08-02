@@ -39,10 +39,13 @@ couverts par le secret à un tiers. Alors c'est le modèle qui vient aux pièces
 
 ## Sommaire
 
-[Ce qu'il fait](#fonctionnalites) · [La recherche](#recherche) ·
+[Ce qu'il fait](#fonctionnalites) · [Le pipeline](#pipeline) ·
+[La recherche](#recherche) · [Le modèle d'embedding](#embeddings) ·
+[La vérification](#verification) · [Architecture](#architecture) ·
 [Matériel](#materiel) · [Installation](#installation) ·
 [Légifrance](#legifrance) · [Configuration](#configuration) ·
-[Développement](#developpement) · [Licence](#licence)
+[Développement](#developpement) · [FAQ](#faq) ·
+[Feuille de route](#roadmap) · [Licence](#licence)
 
 ---
 
@@ -83,6 +86,41 @@ explicitement.
 
 ---
 
+<a id="pipeline"></a>
+
+## Le pipeline
+
+Chaque étape est locale, et chaque étage dégrade proprement si le suivant est
+indisponible.
+
+```mermaid
+flowchart LR
+    Q["Question"] --> E["Embedding<br/>bge-m3 · GPU Metal"]
+    E --> S["Recherche hybride<br/>pgvector HNSW + tsvector/GIN"]
+    S --> C["Contexte<br/>pièces + note d'affaire<br/>+ Légifrance / web si activés"]
+    C --> G["Rédaction<br/>mistral-small3.2<br/>raisonnement + réponse sourcée"]
+    G --> V["Vérification<br/>passe adversariale distincte"]
+    V -->|APPROVED| R["Réponse affichée<br/>+ verdict + sources cliquables"]
+    V -->|REVISE| W["Réécriture,<br/>puis nouvel audit"]
+    W --> V
+    V -->|REJECT| R
+```
+
+L'indexation se fait en amont, déclenchée par l'observateur de dossiers :
+
+1. **Extraction** — PDF (texte natif, ou OCR Tesseract pour les scans), `.docx`,
+   `.txt`, `.md`. Les offsets de page sont conservés pour que les citations
+   ouvrent la bonne page.
+2. **Découpage juridique** — le texte est coupé aux frontières naturelles
+   (`Article`, `Considérant`, `Attendu que`, `Sur le … moyen`,
+   `PAR CES MOTIFS`…). Un article court reste entier ; seuls les blocs trop
+   longs passent en fenêtre glissante.
+3. **Embedding** — chaque chunk passe par `bge-m3` (1024 dimensions) via Ollama,
+   sur le GPU, en parallélisme borné.
+4. **Stockage** — PostgreSQL/pgvector, avec un index HNSW cosinus.
+
+---
+
 <a id="recherche"></a>
 
 ## La recherche
@@ -96,15 +134,152 @@ aveugle : numéros de requête, identifiants ECLI, numéros d'article, noms
 propres. Aucun des deux ne suffit seul, et leurs angles morts sont à peu près
 complémentaires.
 
-Le modèle d'embedding est `BAAI/bge-m3`, retenu après mesure face à
-`multilingual-e5-base` et `-large` sur 30 questions et 1119 chunks réels. Le
-classement est à égalité avec e5-large (écart P@10 de 0,017 en faveur de bge-m3,
-Wilcoxon p = 0,389 — non significatif). Ce qui les sépare, c'est l'échelle des
-scores : une question sans réponse dans le corpus sort à 0,45 avec bge-m3 contre
-0,82 avec la famille E5, dont l'entraînement contrastif comprime l'échelle quelle
-que soit la taille du modèle. Un score qui ne distingue pas le pertinent du
-hors-sujet ne fonde aucun seuil, et le garde-fou doit pouvoir dire « je n'ai rien
-trouvé ».
+---
+
+<a id="embeddings"></a>
+
+## Le modèle d'embedding
+
+Le canal vectoriel vaut ce que vaut son encodeur. Le choix a donc été mesuré,
+pas hérité d'un classement générique : mêmes 1119 chunks, mêmes 30 questions
+d'avocat réparties sur cinq arrêts, même code de classement — seul l'encodeur
+change.
+
+| Modèle | Params | Dim | P@5 | P@10 | MRR | Écart pertinent / hors-sujet | Score max sur une question **sans réponse** |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `multilingual-e5-base` | 278 M | 768 | 0,807 | 0,770 | 0,940 | 0,075 | 0,831 |
+| `multilingual-e5-large` | 560 M | 1024 | **0,867** | **0,807** | **0,950** | 0,076 | 0,819 |
+| **`BAAI/bge-m3`** | 567 M | 1024 | 0,853 | 0,790 | 0,946 | **0,262** | **0,445** |
+
+Sur la qualité du classement, `bge-m3` et `e5-large` sont à égalité. Test de
+Wilcoxon apparié sur les 30 questions : e5-large devant de 0,017 en P@10,
+`p = 0,389` — non significatif, avec le même résultat 22 fois sur 30. Comparer
+`bge-m3` à `e5-base` n'aurait pas eu de sens : moitié moins gros, et l'écart
+e5-large / e5-base est, lui, bien réel (`p = 0,022`).
+
+Ce qui départage, c'est l'échelle des scores. Sur une question dont le corpus ne
+contient aucune réponse — révision triennale d'un loyer commercial, barème des
+droits de succession — E5 répond quand même 0,82, le niveau d'un bon résultat.
+`bge-m3` s'effondre à 0,45. La marge entre « le dossier contient la réponse » et
+« le dossier ne contient rien » est de 0,041 pour E5 contre 0,188 pour `bge-m3`,
+soit 4,6 fois plus large.
+
+Ce n'est pas une question de taille : `e5-large` a exactement le même écart tassé
+que `e5-base` (0,076 contre 0,075). C'est un trait de la famille E5, dont
+l'entraînement contrastif comprime l'échelle quel que soit le nombre de
+paramètres. Un score qui ne distingue pas le pertinent du hors-sujet ne fonde
+aucun seuil — dans un outil dont le garde-fou doit pouvoir dire « je n'ai rien
+trouvé », c'est disqualifiant.
+
+Deux conséquences pratiques :
+
+- **La quantification d'Ollama ne coûte rien.** Le `bge-m3` servi par Ollama
+  (GGUF F16) et `BAAI/bge-m3` en fp32 produisent les mêmes vecteurs : cosinus
+  médian de 1,0000 (minimum 0,9998) chunk par chunk, et le même passage en tête
+  30 fois sur 30. Changer de runtime ne demanderait aucune réindexation.
+- **Aucun préfixe à gérer.** E5 exige `query: ` / `passage: ` de façon
+  asymétrique ; les inverser ne lève aucune erreur et dégrade le rappel en
+  silence. `bge-m3` n'en attend aucun.
+
+**Ce que ce banc ne prouve pas.** La vérité terrain est au niveau du document,
+pas du passage : un chunk du bon arrêt n'est pas nécessairement pertinent, donc
+les P@k sont optimistes — également pour les trois. Le corpus était de la
+jurisprudence CEDH, ni des codes ni des actes. Et il mesure le vectoriel seul :
+en production la fusion hybride change la donne, et c'est elle qui rattrape les
+références exactes qu'aucun des trois ne retrouve.
+
+---
+
+<a id="verification"></a>
+
+## La vérification
+
+Beaucoup d'assistants « citent leurs sources ». Rien là-dedans ne garantit que la
+source dit ce que la réponse prétend — et c'est le risque qui compte en droit :
+une jurisprudence inventée, un article mal numéroté, une conclusion que la pièce
+ne soutient pas.
+
+Il y a trois lignes de défense.
+
+```mermaid
+flowchart TB
+    A["Brouillon de réponse"] --> B{"Des pièces<br/>ont-elles été trouvées ?"}
+    B -->|non| WARN1["Alerte : réponse non fondée sur le dossier"]
+    B -->|oui| C{"La réponse<br/>cite-t-elle une source ?"}
+    C -->|non| WARN2["Alerte : affirmation possiblement non étayée"]
+    C -->|oui| D["Agent vérificateur<br/>« chaque affirmation est fausse<br/>tant qu'un extrait ne la prouve pas »"]
+    D --> E{"Verdict"}
+    E -->|APPROVED| OK["Réponse affichée"]
+    E -->|REVISE| FIX["Le réviseur réécrit,<br/>puis nouvel audit"]
+    FIX --> D
+    E -->|REJECT| SHOW["Réponse affichée<br/>+ défauts listés"]
+```
+
+1. **Garde-fou de grounding** — si la recherche ne remonte rien, ou si le modèle
+   répond sans citer de source, un avertissement s'affiche immédiatement.
+2. **Vérificateur indépendant** — un second appel modèle, avec un system prompt
+   adversarial (« chaque affirmation est fausse tant qu'un extrait ne la prouve
+   pas »), reçoit exactement le même contexte que le rédacteur et rend un verdict
+   JSON structuré (`APPROVED` / `REVISE` / `REJECT`) avec la liste des défauts et
+   leur gravité.
+3. **Boucle de révision** — une réponse `REVISE` est réécrite par un réviseur
+   strictement contraint aux pièces, puis auditée à nouveau, dans la limite de
+   `VERIFY_MAX_REVISIONS` cycles.
+
+Le vérificateur est fail-safe : sur une erreur de parsing ou une exception, il ne
+renvoie jamais `APPROVED` par défaut — il signale que la vérification n'a pas pu
+aboutir.
+
+Chaque réponse coûte un à trois appels modèle supplémentaires. `VERIFY_ENABLED`
+permet de les échanger contre de la vitesse.
+
+---
+
+<a id="architecture"></a>
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph HOST["macOS — natif (GPU Metal)"]
+        OLL["Ollama<br/>génération + embeddings"]
+        FILES["Dossiers d'affaires<br/>($HOME monté)"]
+    end
+    subgraph DOCKER["Docker Compose"]
+        BE["Backend FastAPI<br/>RAG · observateur · OCR<br/>+ frontend statique"]
+        DB[("PostgreSQL + pgvector<br/>index HNSW")]
+    end
+    UI["Interface web<br/>chat + admin"] <--> BE
+    BE <-->|host.docker.internal| OLL
+    BE <--> DB
+    BE -->|lit / surveille| FILES
+```
+
+Un seul runtime de modèles, et il est natif. Ollama est le seul composant qui a
+besoin du GPU Metal, et il sert à la fois la génération et les embeddings — donc
+un seul endroit où gérer, mettre à jour et surveiller les modèles.
+
+| Composant | Où | Rôle |
+|---|---|---|
+| **Ollama** | natif | LLM (`mistral-small3.2`) et embeddings (`bge-m3`) sur GPU, 10-20× le CPU. Atteint via `host.docker.internal`. |
+| **Backend FastAPI** | Docker | Sert le frontend, indexe (OCR compris), surveille les dossiers. Image de ~530 Mo, sans torch. |
+| **PostgreSQL + pgvector** | Docker | Une seule base ACID pour tout l'état : vecteurs (HNSW), affaires, index-state, conversations. |
+
+Quelques choix assumés :
+
+- **La surveillance des dossiers** se fait par scrutation dans le conteneur
+  (`WATCH_MODE=polling`, ~15 s) plutôt que par événements. Cela vient de ce que
+  les événements de l'hôte ne remontaient pas au conteneur ; remesuré depuis, ils
+  remontent bien sur les versions actuelles de Docker Desktop — la scrutation est
+  donc devenue un défaut prudent plutôt qu'une nécessité.
+- **Pas d'étape de build côté frontend** — une page statique servie par le
+  backend (`index.html`, `styles.css`, `render.js`, `app.js`). `marked` et
+  `DOMPurify` sont vendorés localement : aucun appel réseau, l'interface marche
+  hors ligne.
+- **Cohérence du modèle d'embedding** — le couple (modèle, dimension) est
+  mémorisé en base. S'il change au démarrage, l'index est purgé et reconstruit
+  automatiquement : deux modèles ne partagent pas le même espace vectoriel, et
+  les mélanger corromprait la recherche en silence.
 
 ---
 
@@ -255,6 +430,127 @@ pour `requirements.txt` ou le Dockerfile.
 Les tests d'intégration base sont ignorés si PostgreSQL n'est pas joignable. Ceux
 qui exercent des chemins destructeurs (`DROP` de la table `chunks`) tournent dans
 une transaction toujours annulée : `pytest` ne peut pas abîmer votre index.
+
+---
+
+<a id="faq"></a>
+
+## FAQ
+
+<details>
+<summary><b>Mes dossiers quittent-ils vraiment jamais la machine ?</b></summary>
+
+<br/>
+
+Oui. Le modèle, les embeddings, la base vectorielle et l'historique sont locaux.
+La seule exception est la recherche internet, strictement optionnelle : quand
+vous la cochez, seule votre question part vers DuckDuckGo — jamais le contenu des
+pièces — et l'interface le dit.
+</details>
+
+<details>
+<summary><b>Ça fonctionne sans connexion ?</b></summary>
+
+<br/>
+
+Une fois installé — modèles Ollama téléchargés, images Docker construites — oui,
+totalement. Il n'y a aucun appel réseau en fonctionnement normal.
+</details>
+
+<details>
+<summary><b>L'assistant peut-il inventer une jurisprudence ?</b></summary>
+
+<br/>
+
+Le risque n'est jamais nul avec un modèle de langage. local-legal l'attaque sur
+trois fronts : le system prompt interdit de répondre à partir d'autre chose que
+les extraits fournis, un garde-fou signale toute réponse non sourcée, et un
+vérificateur indépendant audite chaque réponse contre les pièces avant affichage
+([détails](#verification)). Le verdict est affiché — et l'ensemble reste une aide
+qu'un professionnel doit valider.
+</details>
+
+<details>
+<summary><b>Est-ce un conseil juridique ?</b></summary>
+
+<br/>
+
+Non. C'est un outil d'analyse documentaire. Il produit une synthèse sourcée qu'un
+avocat doit vérifier et valider avant tout usage.
+</details>
+
+<details>
+<summary><b>Quel matériel faut-il ?</b></summary>
+
+<br/>
+
+Un Mac Apple Silicon avec 32 Go de mémoire unifiée pour le modèle 24B par défaut.
+Sur plus modeste, pointez `CHAT_MODEL` sur `ministral-3:8b` ou `mistral:7b`. Voir
+[Matériel](#materiel).
+</details>
+
+<details>
+<summary><b>Puis-je changer de modèle ?</b></summary>
+
+<br/>
+
+Oui — `CHAT_MODEL` pour la génération, `EMBED_MODEL` pour les embeddings,
+n'importe lequel servi par Ollama. Changer le modèle d'embedding reconstruit
+l'index automatiquement, proprement.
+</details>
+
+<details>
+<summary><b>Combien ça coûte ?</b></summary>
+
+<br/>
+
+Rien à faire tourner : modèles à poids ouverts, aucune API payante, votre matériel
+est le seul coût. La licence, elle, est non commerciale — voir
+[Licence](#licence).
+</details>
+
+<details>
+<summary><b>Et sur Windows ou Linux ?</b></summary>
+
+<br/>
+
+Le projet est pensé pour macOS, où le GPU Metal impose qu'Ollama tourne
+nativement. Sur un serveur Linux l'architecture Docker se transpose directement
+(Ollama sur GPU NVIDIA, surveillance par inotify), mais ce chemin n'est pas testé
+ici.
+</details>
+
+---
+
+<a id="roadmap"></a>
+
+## Feuille de route
+
+C'est un prototype solide, pas un produit multi-postes. À peu près par ordre de
+proximité :
+
+- **Authentification** — brancher un fournisseur d'identité standard (OIDC/SSO)
+  avant toute exposition réseau.
+- **Traçabilité** — journaliser quelle version du corpus et quelles sources ont
+  produit chaque réponse, horodatées. Nécessaire à la documentation du rôle de
+  l'IA qu'exige l'IA Act pour les usages à risque (échéance août 2026).
+- **Validation humaine explicite** — un état « validé par un avocat » sur chaque
+  échange avant export ou archivage au dossier client.
+- **OCR renforcé** — pré-traitement d'image (déskew, binarisation) pour les scans
+  de mauvaise qualité.
+- **Reranking (optionnel)** — un cross-encoder classerait plus finement les
+  résultats des questions longues. Écarté pour l'instant : cela réintroduirait
+  torch (~4 Go) et un second runtime, et
+  [`bge-m3` sépare déjà nettement](#embeddings). À reconsidérer si des passages
+  mal classés apparaissent à l'usage.
+- **Multi-utilisateurs** — PostgreSQL gère déjà la concurrence ; restent
+  l'isolation des données par utilisateur et la mise à l'échelle de l'inférence
+  (Ollama sérialise les générations, donc plusieurs instances ou GPU, et un
+  `OLLAMA_HOST` dédié à l'indexation).
+
+**Sauvegarde** — tout l'état persistant tient dans une seule base : un `pg_dump`
+du volume `pg_data` suffit. Les PDF et Word sources restent la vérité, et une
+base perdue se reconstruit par réindexation.
 
 ---
 
