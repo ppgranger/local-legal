@@ -1,12 +1,15 @@
 """
-Fichier de contexte/mémoire d'une affaire : `local-legal.md`.
+The per-case memo file, `local-legal.md`.
 
-Déposé à la racine du dossier de l'affaire, il est :
-- généré automatiquement (résumé des pièces par le LLM) à la première indexation,
-- JAMAIS réécrit ensuite par l'indexation automatique (on respecte les
-  modifications de l'avocat),
-- régénérable uniquement sur demande explicite,
-- injecté dans le prompt de chaque conversation groundée sur l'affaire.
+It sits at the root of the case folder and is:
+- generated on first indexing (the model summarising the documents),
+- never rewritten by indexing afterwards — the lawyer's edits stand,
+- regenerated only when explicitly asked for,
+- injected into the prompt of every conversation grounded on that case.
+
+The header and the prompt below stay in French: they're written into a French
+lawyer's file and read by a French-facing model, so they're product text rather
+than code comments.
 """
 
 import os
@@ -62,8 +65,8 @@ def write_context(affaire_path: str, content: str) -> None:
 
 
 async def generate_context(affaire_name: str, affaire_path: str, corpus: str) -> str:
-    """Interroge le LLM pour produire la note de contexte, puis l'écrit."""
-    # borne la taille du corpus injecté (le contexte modèle n'est pas infini)
+    """Ask the model for the memo, then write it to the case folder."""
+    # Cap what we feed in — the context window isn't infinite.
     corpus = corpus[:24000]
     prompt = _PROMPT.format(name=affaire_name, corpus=corpus)
 

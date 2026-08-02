@@ -1,10 +1,10 @@
 """
-Charge le corpus d'exemple (data/corpus) comme une affaire « Corpus général »,
-via l'API du backend. L'indexation passe toujours par l'API HTTP (le backend est
-le seul à écrire dans la base).
+Loads the example corpus (data/corpus) as a case named "Corpus général", through
+the backend API. Indexing always goes through HTTP — the backend is the only
+thing that writes to the database.
 
-Prérequis : le backend doit tourner (docker compose up -d, ou ./backend/run.sh).
-Usage      : python ingest.py
+Needs the backend running (docker compose up -d, or ./backend/run.sh).
+Usage: python ingest.py
 """
 
 import json
@@ -36,7 +36,7 @@ def main() -> None:
         return
 
     if existing:
-        # affaire présente mais non liée au bon dossier : on la recrée proprement
+        # Case exists but points somewhere else — recreate it cleanly.
         urllib.request.urlopen(
             urllib.request.Request(API + f"/affaires/{existing['id']}", method="DELETE")
         )

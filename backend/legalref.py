@@ -1,18 +1,17 @@
 """
-Grounding OPTIONNEL sur un référentiel de droit français LOCAL (local-legal-ref).
+Optional grounding against a local French law reference (local-legal-ref).
 
-Contrairement à la recherche web, cette source ne quitte pas la machine : le
-projet séparé local-legal-ref expose codes et jurisprudence PUBLICS via une API
-REST locale (par défaut host.docker.internal:8001). On lui envoie la question, il
-renvoie des extraits déjà pertinents — aucune pièce de dossier ne circule, aucun
-secret professionnel en jeu (le corpus est public).
+Unlike web search, this source never leaves the machine: the separate
+local-legal-ref project serves public codes and case law over a local REST API
+(host.docker.internal:8001 by default). We send it the question and get back
+relevant extracts. No case material travels, and privilege isn't in play since
+the corpus is public.
 
-La fusion avec le RAG des affaires se fait au niveau TEXTE. Les deux projets
-servent le même modèle d'embedding (bge-m3), mais leurs bases vectorielles
-restent séparées et leurs vecteurs ne sont jamais comparés — on réunit des
-passages textuels, que le modèle puis le vérificateur traitent uniformément.
-Toute indisponibilité du service dégrade proprement (aucun extrait, pas d'erreur
-remontée à l'utilisateur).
+The merge with the case RAG happens at the text level. Both projects run the
+same embedding model (bge-m3) but keep separate vector stores, and their vectors
+are never compared — we're pooling text passages, which the writer and then the
+verifier treat like any other source. If the service is down, we degrade
+quietly: no extracts, no error surfaced to the user.
 """
 
 import datetime as dt
@@ -25,19 +24,19 @@ import httpx
 
 log = logging.getLogger(__name__)
 
-# ts_headline surligne les termes avec <b>…</b> sur les extraits venus du canal
-# lexical : on nettoie pour ne pas injecter de balises dans le contexte du modèle.
+# ts_headline wraps matched terms in <b>…</b> on extracts from the lexical
+# channel. Strip them so we don't feed markup into the model's context.
 _HL = re.compile(r"</?b>", re.IGNORECASE)
 
 
 def _cite(hit: dict) -> str:
-    """Libellé de citation lisible.
+    """Build a readable citation label.
 
-    Pour un article, inclut l'AXE TEMPOREL (état + date de vigueur) : c'est ce qui
-    évite de citer « l'article 1382 » sans voir qu'il a été renuméroté en 1240.
-    Ces métadonnées accompagnent les extraits du canal lexical ; ceux venus du
-    canal vectoriel ont une référence appauvrie, d'où les replis sur le titre puis
-    sur le fonds.
+    For an article this includes the temporal axis (state plus date of force),
+    which is what stops you citing "article 1382" without noticing it was
+    renumbered to 1240. Those fields come with extracts from the lexical
+    channel; extracts from the vector channel carry a thinner reference, hence
+    the fallbacks to the title and then to the fond.
     """
     ref = hit.get("ref") or {}
     if hit.get("kind") == "article" and ref.get("num"):
@@ -53,26 +52,26 @@ def _cite(hit: dict) -> str:
         num = ref.get("num_affaire") or ref.get("ecli")
         date = ref.get("date")
         return f"{jur} · {num}" + (f" ({date})" if date else "")
-    # Fallback (mode vector, référence appauvrie).
+    # Vector-channel hits have a stripped-down reference.
     if hit.get("titre"):
         return hit["titre"]
     return f"Légifrance ({hit['fond']})" if hit.get("fond") else "Légifrance"
 
 
-# Toujours l'hybride. Le mode n'a plus à se deviner à l'exécution, parce que
-# `list_bases()` ne propose QUE des bases dont l'index vectoriel est terminé :
-# ce qui n'est pas cherchable n'est pas sélectionnable, donc jamais interrogé.
+# Always hybrid. There's nothing to work out at request time, because
+# `list_bases()` only ever offers sources whose vector index is finished: what
+# isn't fully searchable isn't selectable, so it's never queried.
 #
-# C'est ce qui remplace un garde-fou qui décidait du mode d'après la couverture
-# GLOBALE du référentiel. Ce seuil était inatteignable : indexer les cinq codes
-# d'un cabinet à 100 % porte la moyenne, tous fonds confondus, à 1,8 % — l'hybride
-# n'aurait jamais été activé, même sur un code entièrement prêt.
+# This replaced a guard that chose the mode from the reference service's global
+# coverage. That threshold was unreachable — indexing a firm's five codes to
+# 100% still leaves the all-sources average at 1.8%, so hybrid would never have
+# switched on, not even for a code that was completely ready.
 #
-# Et la fusion est déjà son propre garde-fou : le RRF conserve les résultats du
-# plein-texte et le vectoriel ne peut qu'ajouter. Vérifié sur une base à 0 %
-# d'index — le filtre par base s'applique aussi au canal vectoriel, qui rend zéro
-# résultat plutôt que ceux d'une autre base. L'hybride y dégénère proprement en
-# plein-texte, sans jamais dégrader ce que le plein-texte aurait trouvé seul.
+# Fusion is its own guard anyway: RRF keeps whatever full-text found and the
+# vector channel can only add to it. Checked against a source with a 0% index —
+# the per-source filter applies to the vector channel too, which returns nothing
+# rather than results from somewhere else. Hybrid degrades cleanly into
+# full-text without ever losing what full-text alone would have found.
 _MODE = "hybrid"
 
 
@@ -83,21 +82,22 @@ async def search(
     limit: int | None = None,
     at_date: str | None = None,
 ) -> list[dict]:
-    """Interroge local-legal-ref, éventuellement scopé à une base. Retourne
-    [{text, source, score}] ; [] si indispo.
+    """Query local-legal-ref, optionally scoped to one source.
 
-    `code` cible un code précis (« Code civil ») → articles ; `fond` une base de
-    jurisprudence (« CASS ») → décisions. Sans scope, cherche dans tout le corpus.
-    `text` est l'extrait donné au modèle, `source` le libellé affiché.
+    Returns [{text, source, score}], or [] if the service is unreachable.
 
-    `at_date` (ISO) fixe l'ÉTAT DU DROIT interrogé ; par défaut aujourd'hui. Sans
-    ce filtre, le corpus DILA rend aussi les versions non encore applicables :
-    mesuré sur « droit au silence » au Code de procédure pénale, les trois
-    premiers extraits venaient de la recodification de novembre 2025, dont
-    l'entrée en vigueur est fixée au 1er janvier 2029. Pertinents sur le fond,
-    mais ce n'est pas le droit applicable — et un avocat qui cite ça se trompe.
-    Une abrogation à effet différé, elle, reste retenue : le texte s'applique
-    encore aujourd'hui, c'est bien l'état du droit demandé.
+    `code` targets one specific code ("Code civil") and therefore articles;
+    `fond` targets a case-law source ("CASS") and therefore decisions. With
+    neither, it searches the whole corpus. `text` is the extract handed to the
+    model, `source` the label shown to the user.
+
+    `at_date` (ISO) pins which state of the law is queried, defaulting to today.
+    Without that bound the DILA corpus also returns versions that aren't
+    applicable yet: measured on "droit au silence" in the Code de procédure
+    pénale, the top three extracts came from the November 2025 recodification,
+    which takes effect on 1 January 2029. Relevant, but not the law in force —
+    and a lawyer citing that is simply wrong. A deferred repeal is kept, though:
+    that text still applies today, which is exactly what was asked for.
     """
     limit = limit or config.LEGALREF_LIMIT
     params: dict = {"q": query, "limit": limit}
@@ -114,11 +114,11 @@ async def search(
             resp = await client.get(f"{config.LEGALREF_URL}/search", params=params)
             resp.raise_for_status()
             hits = resp.json().get("hits", [])
-    except Exception as e:  # service arrêté, timeout, réponse inattendue…
-        # Le message d'une exception de délai est VIDE : le journaliser seul donnait
-        # « indisponible () », impossible à distinguer d'un service arrêté.
+    except Exception as e:  # service down, timeout, unexpected payload…
+        # A timeout exception stringifies to nothing, which logged as
+        # "unavailable ()" — impossible to tell apart from a stopped service.
         log.warning(
-            "local-legal-ref indisponible (%s) — grounding Légifrance ignoré",
+            "local-legal-ref unavailable (%s) — skipping Légifrance grounding",
             f"{type(e).__name__}: {e}" if not str(e) else e,
         )
         return []
@@ -136,19 +136,20 @@ _bases_cache: tuple[float, dict] | None = None
 
 
 async def list_bases() -> dict:
-    """Bases sélectionnables (jurisprudence + codes) exposées par local-legal-ref.
-    {"jurisprudence": [...], "codes": [...]} ; vide si le service est absent.
+    """Sources local-legal-ref offers for selection (case law + codes).
 
-    On ne demande QUE les bases entièrement vectorisées (`complet=true`). C'est ce
-    qui autorise `_MODE = "hybrid"` en toutes circonstances : un avocat ne peut pas
-    cocher un code à moitié indexé, donc la recherche ne s'appuie jamais sur un
-    index partiel. Une base absente de cette liste n'est pas cassée — elle n'est
-    pas encore prête, et l'indexation la fera apparaître d'elle-même.
+    Returns {"jurisprudence": [...], "codes": [...]}, empty if the service isn't
+    there.
 
-    MÉMORISÉ, parce que l'interface appelle ce catalogue en boucle pour savoir si
-    le référentiel est joignable. Côté serveur il coûte un `GROUP BY` sur plus
-    d'un million de décisions — mesuré jusqu'à 10,7 s à froid sous indexation.
-    Le contenu, lui, ne bouge qu'à une réindexation.
+    We ask only for fully vectorised sources (`complet=true`). That's what makes
+    `_MODE = "hybrid"` safe unconditionally: a lawyer can't tick a half-indexed
+    code, so no search ever leans on a partial index. A source missing from the
+    list isn't broken — it isn't ready, and indexing will make it appear.
+
+    Cached, because the UI polls this to work out whether the reference service
+    is reachable. Server-side it costs a GROUP BY over a million-plus decisions,
+    measured at up to 10.7s cold while indexing was running, and the contents
+    only change on a reindex.
     """
     global _bases_cache
     now = time.monotonic()
@@ -164,10 +165,10 @@ async def list_bases() -> dict:
                 "codes": data.get("codes", []),
             }
     except Exception as e:
-        log.warning("local-legal-ref indisponible (%s) — aucune base Légifrance", e)
-        # Un service absent doit être redétecté vite : c'est ce qui fait
-        # (ré)apparaître la section Légifrance dans l'interface. On ne garde donc
-        # PAS l'échec aussi longtemps qu'un catalogue valide.
+        log.warning("local-legal-ref unavailable (%s) — no Légifrance sources", e)
+        # A missing service needs to be re-detected quickly, since that's what
+        # makes the Légifrance section reappear in the UI. So we don't hold on
+        # to the failure as long as we would a valid catalogue.
         _bases_cache = (now - config.LEGALREF_BASES_TTL + 3, {"jurisprudence": [], "codes": []})
         return _bases_cache[1]
     _bases_cache = (now, bases)

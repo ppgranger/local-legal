@@ -1,127 +1,131 @@
 """
-Configuration centralisée de local-legal.
+All configuration in one place.
 
-Toutes les variables d'environnement sont lues ici, une seule fois, plutôt que
-dispersées dans les modules. Les valeurs par défaut correspondent à un lancement
-en local (backend natif) ; en conteneur, docker-compose surcharge ce qu'il faut.
+Every environment variable is read here, once, rather than scattered across
+modules. The defaults assume you're running the backend natively; in a container
+docker-compose overrides what it needs to.
 """
 
 import os
 from pathlib import Path
 
-# --- Modèles / Ollama -------------------------------------------------------
-# Ollama (natif) sert TOUT : génération et embeddings. C'est le seul composant
-# qui accède au GPU Metal, donc le seul endroit où faire tourner un modèle.
+# --- Models / Ollama --------------------------------------------------------
+# Ollama serves everything, generation and embeddings both. It runs natively
+# because it's the only component that can reach the Metal GPU — Docker Desktop
+# doesn't pass it through.
 OLLAMA_HOST: str = os.environ.get("OLLAMA_HOST", "http://localhost:11434")
 CHAT_MODEL: str = os.environ.get("CHAT_MODEL", "mistral-small3.2")
 
 # --- Embeddings -------------------------------------------------------------
-# Le tag Ollama `bge-m3` sert BAAI/bge-m3 (567 M paramètres, fenêtre 8192).
-# Retenu après mesure face à multilingual-e5-base et -large, sur 30 questions et
-# 1119 chunks réels : le CLASSEMENT est à égalité avec e5-large (écart P@10 de
-# +0.017 en sa faveur, Wilcoxon p=0.389, non significatif), mais l'ÉCHELLE des
-# scores les sépare. Une question sans réponse dans le corpus sort à 0.45 avec
-# bge-m3 contre 0.82 avec E5 — dont l'entraînement contrastif comprime l'échelle
-# quelle que soit la taille (e5-large a le même écart tassé qu'e5-base). Un score
-# qui ne distingue pas le pertinent du hors-sujet ne fonde aucun seuil, et le
-# garde-fou de grounding doit pouvoir dire « je n'ai rien trouvé ».
-# La quantification d'Ollama est gratuite : GGUF F16 et fp32 donnent les mêmes
-# vecteurs (cosinus médian 1.0000, minimum 0.9998), même tête de classement 30/30.
+# The `bge-m3` Ollama tag serves BAAI/bge-m3 (567M params, 8192-token window).
+#
+# Picked over multilingual-e5-base and -large after benchmarking all three on 30
+# questions across 1119 real chunks. Ranking was a tie with e5-large (P@10 off by
+# 0.017 in bge-m3's favour, Wilcoxon p=0.389). The score *scale* is what decided
+# it: a question with no answer in the corpus scores 0.45 here versus 0.82 with
+# either E5 — their contrastive training squashes the range whatever the model
+# size. We need the score to mean something, because the grounding guard has to
+# be able to say "nothing found".
+#
+# Ollama's quantisation costs nothing here: GGUF F16 and fp32 produce the same
+# vectors (median cosine 1.0000, worst 0.9998) and the same top hit 30 times
+# out of 30.
 EMBED_MODEL: str = os.environ.get("EMBED_MODEL", "bge-m3")
-EMBED_DIM: int = int(os.environ.get("EMBED_DIM", "1024"))  # dimension de bge-m3
-# bge-m3 n'attend aucun préfixe. Les modèles E5, si, et de façon ASYMÉTRIQUE
-# (« query: » / « passage: ») : les renseigner ici en cas de bascule.
+EMBED_DIM: int = int(os.environ.get("EMBED_DIM", "1024"))  # must match the model
+# bge-m3 wants no prefix. E5 models do, and asymmetric ones at that
+# ("query: " / "passage: ") — set these if you switch.
 EMBED_QUERY_PREFIX: str = os.environ.get("EMBED_QUERY_PREFIX", "")
 EMBED_PASSAGE_PREFIX: str = os.environ.get("EMBED_PASSAGE_PREFIX", "")
-# Indexation : textes envoyés par LOT à Ollama (/api/embed), et lots calculés en
-# parallèle. Le lot amortit le coût par requête, qui dominait l'indexation —
-# mesuré sur chunks réels : 5,3 chunks/s un par un contre 28,7 par lots de 128.
-# La recherche, elle, n'embarque qu'un texte et reste sur /api/embeddings, plus
-# rapide dans ce cas (149 ms contre 173 ms).
+# Indexing sends texts to Ollama in batches (/api/embed), several batches at a
+# time. Per-request overhead used to dominate indexing: 5.3 chunks/s one by one
+# against 28.7 in batches of 128, on real chunks. Search only ever embeds one
+# text, so it stays on /api/embeddings, which is faster for a single input
+# (149ms vs 173ms).
 EMBED_BATCH_SIZE: int = int(os.environ.get("EMBED_BATCH_SIZE", "128"))
 EMBED_CONCURRENCY: int = int(os.environ.get("EMBED_CONCURRENCY", "4"))
 
-# --- Base vectorielle (PostgreSQL + pgvector) -------------------------------
+# --- Vector store (PostgreSQL + pgvector) -----------------------------------
 DATABASE_URL: str = os.environ.get(
     "DATABASE_URL", "postgresql://local_legal:local_legal@localhost:5432/local_legal"
 )
 
-# --- État sur disque (registre, conversations, index_state) -----------------
+# --- On-disk state (registry, conversations, index_state) -------------------
 DATA_DIR: Path = Path(
     os.environ.get("LOCAL_LEGAL_DATA", Path(__file__).resolve().parent.parent / "data")
 )
 
-# Racine autorisée pour les dossiers d'affaires. Vide = aucune restriction (une
-# affaire peut pointer vers n'importe quel dossier lisible). Renseigner un chemin
-# (ex. le dossier "Dossiers" du cabinet) pour empêcher d'indexer ~/.ssh, / , etc.
+# Root that case folders must live under. Empty means no restriction, so a case
+# can point at any readable directory. Set it (to the firm's "Cases" folder, say)
+# to stop anyone indexing ~/.ssh or /.
 INDEX_ROOT: str = os.environ.get("LOCAL_LEGAL_ROOT", "").strip()
 
-# --- Indexation / RAG -------------------------------------------------------
-# Nombre max de messages d'historique réinjectés dans le prompt (évite de
-# dépasser la fenêtre de contexte sur une longue conversation).
+# --- Indexing / RAG ---------------------------------------------------------
+# How many past messages get replayed into the prompt. Caps context growth on a
+# long conversation.
 MAX_HISTORY_MESSAGES: int = int(os.environ.get("MAX_HISTORY_MESSAGES", "20"))
 
-# --- Recherche hybride (lexical + vectoriel) --------------------------------
-# Dictionnaire PostgreSQL du canal lexical : il gouverne la racinisation et les
-# mots vides. « french » traite « prescriptions » → « prescript », donc une
-# question au pluriel retrouve un article au singulier. Doit rester identique
-# entre l'indexation (colonne générée) et la recherche, sinon plus rien ne matche.
+# --- Hybrid search (lexical + vector) ---------------------------------------
+# PostgreSQL dictionary for the lexical channel; it drives stemming and stop
+# words. "french" turns "prescriptions" into "prescript", so a plural question
+# still finds a singular article. It has to stay the same between indexing (the
+# generated column) and search, or nothing matches any more.
 FTS_CONFIG: str = os.environ.get("FTS_CONFIG", "french")
-# Candidats retenus par canal avant fusion. Trop bas, un passage bien classé par
-# un seul des deux canaux ne remonte jamais ; trop haut, on paie du tri pour rien.
+# Candidates kept per channel before fusion. Too low and a passage that only one
+# channel ranks well never surfaces; too high and you sort for nothing.
 SEARCH_CANDIDATES: int = int(os.environ.get("SEARCH_CANDIDATES", "40"))
-# Constante d'amortissement du Reciprocal Rank Fusion. 60 est la valeur de
-# l'article d'origine (Cormack et al., 2009) : elle empêche les tout premiers
-# rangs d'écraser la fusion, donc un accord entre les deux canaux pèse plus
-# lourd qu'une première place isolée.
+# Damping constant for reciprocal rank fusion. 60 is the value from the original
+# paper (Cormack et al., 2009). It stops the very top ranks from dominating, so
+# the two channels agreeing counts for more than one isolated first place.
 RRF_K: int = int(os.environ.get("RRF_K", "60"))
 
-# --- Verification loop (independent second agent auditing the draft answer) --
-# When enabled, every draft answer is audited by a separate "verifier" agent
-# before being shown/persisted; flagged answers are revised and re-audited.
+# --- Verification pass (a second agent auditing the draft answer) -----------
+# When on, every draft is audited by a separate verifier before it's shown or
+# stored; anything it flags gets revised and audited again.
 VERIFY_ENABLED: bool = os.environ.get("VERIFY_ENABLED", "true").lower() not in (
     "0",
     "false",
     "no",
 )
-# Max number of revise+re-audit rounds before giving up (0 = audit only, no revise).
+# Revise + re-audit rounds before giving up (0 = audit only, never revise).
 VERIFY_MAX_REVISIONS: int = int(os.environ.get("VERIFY_MAX_REVISIONS", "1"))
-# Model used by the verifier (defaults to the chat model; only one is loaded).
+# Verifier model. Defaults to the chat model so only one gets loaded.
 VERIFY_MODEL: str = os.environ.get("VERIFY_MODEL", CHAT_MODEL)
 
 
-# --- Grounding Légifrance (référentiel local-legal-ref, optionnel) ----------
-# Source de droit PUBLIC (codes + jurisprudence) exposée par le projet séparé
-# local-legal-ref via une API REST LOCALE. Reste sur la machine : aucune donnée
-# de dossier ne circule (le corpus est public, pas de secret professionnel en
-# jeu). La fusion avec le RAG des affaires se fait au niveau du TEXTE : les deux
-# projets servent le même modèle (bge-m3) mais chacun sa base vectorielle, et
-# leurs vecteurs ne sont jamais comparés entre eux.
+# --- Légifrance grounding (local-legal-ref, optional) -----------------------
+# Public French law — codes and case law — served by the separate local-legal-ref
+# project over a local REST API. Nothing leaves the machine, and nothing
+# confidential is involved either way since the corpus is public. The two
+# projects run the same embedding model (bge-m3) but keep separate vector
+# stores, and their vectors are never compared: the merge happens at the text
+# level.
 LEGALREF_URL: str = os.environ.get("LEGALREF_URL", "http://host.docker.internal:8001")
-# La recherche est TOUJOURS hybride, et il n'y a plus de réglage de mode : le
-# catalogue ne propose que des bases entièrement vectorisées, donc l'index partiel
-# n'est jamais interrogé. Le garde-fou est passé du moment de la RECHERCHE à celui
-# de la SÉLECTION — là où il est vérifiable plutôt que deviné.
-# Délai maximal d'une recherche Légifrance. L'hybride charge le modèle d'embedding
-# du référentiel au PREMIER appel : mesuré à 17,3 s à froid, puis 2,5 à 5,3 s à
-# chaud. À 15 s, la première recherche suivant un démarrage expirait donc
-# systématiquement — et un délai dépassé se présente à l'avocat comme « aucun
-# extrait », indiscernable d'un code qui n'aurait rien à dire.
+# Search is always hybrid and there is no mode to set, because the catalogue only
+# offers fully indexed sources — a partial index is never queried. The guard sits
+# on selection rather than on search, where it can be checked instead of guessed.
+#
+# The timeout is generous because the first hybrid call loads the reference
+# service's embedding model: 17.3s cold, then 2.5-5.3s warm. At 15s the first
+# search after a restart timed out every time, and a timeout reaches the user as
+# "no extracts" — indistinguishable from a code that had nothing to say.
 LEGALREF_TIMEOUT: float = float(os.environ.get("LEGALREF_TIMEOUT", "45"))
-# Le catalogue des bases (codes + juridictions) ne change qu'à une réindexation,
-# mais l'interface le rappelle en boucle pour détecter la présence du service.
-# Sans cache il coûte un GROUP BY sur >1 M de décisions à chaque sondage.
+# The source catalogue only changes when something is reindexed, but the UI polls
+# it constantly to notice whether the service is up. Uncached that's a GROUP BY
+# over a million-plus decisions on every poll.
 LEGALREF_BASES_TTL: float = float(os.environ.get("LEGALREF_BASES_TTL", "60"))
+# Extracts pulled into the context per selected source. Raising it buys very
+# little: measured on 15 questions with a known governing article, the article
+# lands in the top 5 for 12 of them and in the top 20 for 12 as well.
 LEGALREF_LIMIT: int = int(os.environ.get("LEGALREF_LIMIT", "5"))
 
-# --- Surveillance des dossiers d'affaires -----------------------------------
-# fsevents (natif macOS, instantané) | polling (conteneur, re-scan périodique)
+# --- Watching case folders --------------------------------------------------
+# fsevents (native macOS, instant) | polling (container, periodic rescan)
 WATCH_MODE: str = os.environ.get("WATCH_MODE", "fsevents")
 WATCH_POLL_INTERVAL: float = float(os.environ.get("WATCH_POLL_INTERVAL", "15"))
 
 # --- HTTP -------------------------------------------------------------------
-# Le frontend est servi par le backend (même origine) ; CORS ouvert seulement si
-# on veut appeler l'API depuis une autre origine. Restreignable via CORS_ORIGINS.
+# The backend serves the frontend, so they share an origin and CORS isn't needed.
+# Only open it up if you want to call the API from somewhere else.
 CORS_ORIGINS: list[str] = [
     o.strip() for o in os.environ.get("CORS_ORIGINS", "*").split(",") if o.strip()
 ]
