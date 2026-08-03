@@ -1,20 +1,20 @@
 """
-Couche RAG de local-legal — recherche hybride sur PostgreSQL + pgvector.
+The RAG layer: hybrid search over PostgreSQL + pgvector.
 
-- les embeddings sont calculés en local par Ollama (voir embeddings.py) —
-  aucun appel réseau externe ;
-- ils sont stockés dans PostgreSQL (extension pgvector), avec un index HNSW
-  (cosinus) pour une recherche approximative rapide qui passe à l'échelle ;
-- le MÊME PostgreSQL porte l'index lexical (tsvector/GIN). Le juridique vit
-  autant d'identifiants exacts (n° de requête, ECLI, article, date, montant)
-  que de sens : la recherche purement sémantique passe à côté des premiers,
-  puisqu'un numéro n'a pas de voisinage sémantique. Les deux classements sont
-  fusionnés par Reciprocal Rank Fusion (cf. search()).
+Embeddings are computed locally by Ollama (see embeddings.py), so nothing goes
+out over the network. They live in PostgreSQL through pgvector, behind a cosine
+HNSW index for fast approximate search that scales.
 
-Chaque ligne de la table `chunks` porte : affaire (id), source (fichier),
-text (le passage), page, embedding (vector, dimension = config.EMBED_DIM) et
-tsv (colonne générée, index lexical). La recherche peut être restreinte à une
-ou plusieurs affaires via un simple filtre SQL.
+The same PostgreSQL also carries the lexical index (tsvector/GIN). Law runs on
+exact identifiers as much as on meaning: a docket number, an ECLI, an article
+number, a date, an amount. Purely semantic search misses all of those, because a
+number has no semantic neighbourhood. The two rankings are merged with reciprocal
+rank fusion, see search().
+
+Each row of `chunks` holds: affaire (case id), source (file), text (the passage),
+page, embedding (vector of config.EMBED_DIM) and tsv (a generated column, the
+lexical index). A search can be narrowed to one or more cases with a plain SQL
+filter.
 """
 
 import re
@@ -27,14 +27,14 @@ from extract import page_of
 
 
 def _vec(v: list[float]) -> str:
-    """Formatte un vecteur pour pgvector (littéral '[...]', casté ::vector en SQL)."""
+    """Format a vector for pgvector: a '[...]' literal, cast to ::vector in SQL."""
     return "[" + ",".join(str(float(x)) for x in v) + "]"
 
 
 def _window(
     text: str, base: int = 0, chunk_size: int = 800, overlap: int = 150
 ) -> list[tuple[str, int]]:
-    """Fenêtre glissante → [(chunk, offset absolu dans le texte d'origine)]."""
+    """Sliding window, returning [(chunk, absolute offset in the original text)]."""
     out: list[tuple[str, int]] = []
     start = 0
     n = len(text)
@@ -50,23 +50,22 @@ def _window(
 
 
 def chunk_text(text: str, chunk_size: int = 800, overlap: int = 150) -> list[str]:
-    """Fenêtre glissante simple (primitive de secours quand aucune structure
-    juridique n'est détectée)."""
+    """Plain sliding window. The fallback when no legal structure is detected."""
     return [c for c, _ in _window(text, 0, chunk_size, overlap)]
 
 
-# Marqueurs de structure d'un document juridique français, en début de ligne :
-# articles, considérants, moyens, motifs, paragraphes/alinéas numérotés, titres.
+# Structural markers of a French legal document, at the start of a line: articles,
+# recitals, grounds, reasons, numbered paragraphs, headings.
 _BOUNDARY = re.compile(
     r"^(?:"
-    r"#{1,6}\s+"  # titres markdown
+    r"#{1,6}\s+"  # markdown headings
     r"|Article\s+(?:premier|\d+)"  # Article 5, Article premier
     r"|ARTICLE\s+\d+"
     r"|Art\.\s*\d+"
     r"|§\s*\d+"  # § 12
-    r"|Consid[ée]rant\b"  # Considérant que…
+    r"|Consid[ée]rant\b"  # "Considérant que…"
     r"|(?:Mais\s+)?[Aa]ttendu\s+qu[e']"  # Attendu que / Mais attendu qu'
-    r"|Sur\s+le(?:s)?\s+\w+"  # Sur le premier moyen…
+    r"|Sur\s+le(?:s)?\s+\w+"  # "Sur le premier moyen…"
     r"|PAR\s+CES\s+MOTIFS"
     r"|D[ÉE]CIDE\b"
     r"|\d{1,3}[.)]\s"  # 1.  / 12)
@@ -77,7 +76,7 @@ _BOUNDARY = re.compile(
 
 
 def _sections(text: str) -> list[tuple[str, int]]:
-    """Découpe le texte aux frontières juridiques → [(section, offset)]."""
+    """Split the text at legal boundaries, returning [(section, offset)]."""
     starts = [m.start() for m in _BOUNDARY.finditer(text)]
     bounds = sorted(set([0, *starts]))
     secs: list[tuple[str, int]] = []
@@ -91,13 +90,12 @@ def _sections(text: str) -> list[tuple[str, int]]:
 def chunk_document(
     text: str, chunk_size: int = 800, overlap: int = 150, max_section: int = 1200
 ) -> list[tuple[str, int]]:
-    """Découpage structuré (article/alinéa/considérant…) → [(chunk, offset)].
+    """Structure-aware chunking (article, paragraph, recital), as [(chunk, offset)].
 
-    - regroupe les petites sections consécutives jusqu'à ~chunk_size ;
-    - conserve intacte une section de taille raisonnable (≤ max_section) — un
-      article n'est pas coupé au milieu ;
-    - ne rabat sur la fenêtre glissante que pour les blocs trop longs ;
-    - l'offset permet de retrouver la page d'origine (citations cliquables).
+    Consecutive small sections are packed together up to roughly chunk_size. A
+    section of reasonable length (<= max_section) is kept whole, so an article is
+    never cut in half. Only oversized blocks fall back to the sliding window. The
+    offset is what lets a citation point back to the right page.
     """
     packed: list[tuple[str, int]] = []
     buf, buf_off = "", None
@@ -122,8 +120,10 @@ def chunk_document(
 
 
 async def delete_source(affaire: str, source: str) -> None:
-    """Supprime les chunks d'un fichier donné dans une affaire (réindexation
-    idempotente : on remplace au lieu de dupliquer)."""
+    """Drop one file's chunks within a case.
+
+    This is what makes reindexing idempotent: we replace rather than duplicate.
+    """
     async with pool.connection() as conn:
         await conn.execute(
             "DELETE FROM chunks WHERE affaire = %s AND source = %s", (affaire, source)
@@ -137,9 +137,11 @@ async def index_document(
     page_offsets: list[int] | None = None,
     replace: bool = True,
 ) -> int:
-    """Chunk (découpage juridique), embed et insère un document. `page_offsets`
-    (offsets de début de page) permet d'attacher un n° de page à chaque chunk
-    pour les citations cliquables. Retourne le nombre de chunks."""
+    """Chunk, embed and insert one document. Returns the number of chunks.
+
+    `page_offsets` (where each page starts) is what attaches a page number to
+    every chunk, so citations can link straight to it.
+    """
     if replace:
         await delete_source(affaire, source)
     segments = chunk_document(text)
@@ -159,8 +161,8 @@ async def index_document(
     return len(rows)
 
 
-# Requête hybride : deux classements indépendants fusionnés par Reciprocal Rank
-# Fusion. Voir search() pour le raisonnement ; les %(noms)s sont liés par psycopg.
+# The hybrid query: two independent rankings merged by reciprocal rank fusion.
+# See search() for the reasoning. The %(name)s placeholders are bound by psycopg.
 _SEARCH_SQL = """
 WITH q AS (
     SELECT s AS strict,
@@ -203,39 +205,39 @@ LIMIT %(top_k)s
 
 
 async def search(query: str, affaires: list[str] | None = None, top_k: int = 5) -> list[dict]:
-    """Recherche HYBRIDE → les `top_k` passages les plus pertinents. Si `affaires`
-    est fourni, restreint la recherche à ces affaires.
+    """Hybrid search for the `top_k` most relevant passages, optionally narrowed
+    to a list of cases.
 
-    Deux canaux indépendants, puis fusion :
+    Two independent channels, then a merge.
 
-    1. VECTORIEL (cosinus, HNSW) — capte le sens, donc reformuler la question
-       fonctionne. Mais il est aveugle aux identifiants exacts : un numéro de
-       requête, un ECLI, un montant n'ont pas de voisinage sémantique.
-    2. LEXICAL (tsvector/GIN) — capte la forme exacte. En deux paliers : les
-       passages contenant TOUS les termes (`strict`) passent devant, les autres
-       sont classés par ts_rank_cd sur la variante relâchée en OU. Sans ce
-       palier, un terme fréquent noierait le terme rare qui, lui, discrimine.
-       La négation (« -aveu ») désactive la relâche : l'exclusion est un choix
-       explicite de l'utilisateur, on la respecte telle quelle.
+    The **vector** channel (cosine, HNSW) catches meaning, so rephrasing the
+    question still works. It is blind to exact identifiers though: a docket
+    number, an ECLI, an amount have no semantic neighbourhood.
 
-    Fusion par RECIPROCAL RANK FUSION : on additionne 1/(k+rang) de chaque canal.
-    On fusionne des RANGS et non des scores, parce qu'une distance cosinus et un
-    ts_rank_cd ne vivent pas sur la même échelle et qu'aucune normalisation
-    n'est stable d'une question à l'autre. Un passage trouvé par les DEUX canaux
-    remonte donc au-dessus d'un passage dominant un seul classement.
+    The **lexical** channel (tsvector/GIN) catches exact form, in two tiers.
+    Passages containing every term (`strict`) come first; the rest are ranked by
+    ts_rank_cd on a relaxed OR variant. Without that tier a common term would
+    drown out the rare one that actually discriminates. A negation ("-aveu")
+    disables the relaxation: excluding something is an explicit choice by the
+    user, and we take it literally.
 
-    Une correspondance INTÉGRALE (`full_match`, tous les termes présents) passe
-    cependant avant la fusion. C'est le correctif d'un défaut connu du RRF : un
-    passage vu par un seul canal y est dilué, or c'est exactement le cas d'un
-    identifiant exact, absent du canal vectoriel par nature. Mesuré sur le
-    corpus, ce palier ne se déclenche quasiment jamais sur une question en
-    langue naturelle (les mots outils empêchent le « tous les termes ») et se
-    déclenche sur une recherche par référence — soit précisément le cas visé.
-    À l'intérieur du palier, le classement reste le RRF, donc le sens tranche.
+    The merge is reciprocal rank fusion: sum 1/(k+rank) across channels. We fuse
+    ranks rather than scores, because a cosine distance and a ts_rank_cd do not
+    live on the same scale and no normalisation stays stable from one question to
+    the next. A passage found by both channels therefore outranks one that
+    dominates a single ranking.
 
-    `score` reste la similarité cosinus, y compris pour un passage remonté par le
-    seul canal lexical : c'est une mesure interprétable et comparable d'une
-    requête à l'autre, contrairement au score RRF qui n'est qu'un ordinal.
+    A full match (every term present) is promoted above the fusion, however. That
+    corrects a known weakness of RRF: a passage seen by only one channel gets
+    diluted, which is exactly what happens to an exact identifier, absent from the
+    vector channel by construction. Measured on the corpus, this tier almost never
+    fires on a natural-language question, since function words prevent "every term
+    present", and does fire on a search by reference, which is precisely the case
+    it targets. Inside the tier the ordering is still RRF, so meaning decides.
+
+    `score` stays the cosine similarity, even for a passage surfaced by the
+    lexical channel alone. It is interpretable and comparable across queries,
+    unlike the RRF score, which is only an ordinal.
     """
     qv = _vec(await embeddings.embed_query(query))
     where = "WHERE affaire = ANY(%(affaires)s)" if affaires else ""
@@ -251,10 +253,9 @@ async def search(query: str, affaires: list[str] | None = None, top_k: int = 5) 
     }
     sql = _SEARCH_SQL.format(where=where, and_where=and_where)
     async with pool.connection() as conn:
-        # Recherche filtrée par affaire : sans iterative scan, HNSW cherche les
-        # top-k GLOBAUX puis filtre → on peut rater des passages de l'affaire.
-        # pgvector ≥ 0.8 sait élargir la recherche jusqu'à obtenir assez de
-        # résultats après filtre.
+        # When filtering by case, HNSW would otherwise fetch the global top-k and
+        # only then filter, which can miss passages belonging to the case.
+        # pgvector 0.8+ can widen the search until enough survive the filter.
         if affaires and db.HNSW_ITERATIVE_SCAN:
             await conn.execute("SET LOCAL hnsw.iterative_scan = 'relaxed_order'")
         cur = await conn.execute(sql, params)
@@ -266,13 +267,13 @@ async def search(query: str, affaires: list[str] | None = None, top_k: int = 5) 
 
 
 async def delete_affaire_points(affaire: str) -> None:
-    """Supprime tous les chunks d'une affaire (à la suppression d'affaire)."""
+    """Drop every chunk of a case, when the case itself is deleted."""
     async with pool.connection() as conn:
         await conn.execute("DELETE FROM chunks WHERE affaire = %s", (affaire,))
 
 
 async def affaire_stats(affaire: str) -> dict:
-    """Compte documents (sources distinctes) et chunks d'une affaire."""
+    """Count a case's documents (distinct sources) and chunks."""
     async with pool.connection() as conn:
         cur = await conn.execute(
             "SELECT source, COUNT(*) FROM chunks WHERE affaire = %s GROUP BY source",
