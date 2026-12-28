@@ -1,112 +1,162 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="fr">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>local-legal</title>
-<link rel="stylesheet" href="styles.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f7fc">
+  <meta name="referrer" content="no-referrer">
+  <title>Public AI · Assistant documentaire</title>
+  <meta name="description" content="Public AI, l’assistant documentaire libre du service public.">
+  <link rel="icon" href="logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="render.js"></script>
+  <script defer src="app.js"></script>
 </head>
 <body>
-<div class="app">
-  <!-- ===== SIDEBAR ===== -->
-  <aside class="sidebar" id="sidebar">
-    <div class="brand">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M12 3v18M7 21h10M5 7h14M12 3l-7 4 3 5a3 3 0 0 1-6 0M12 3l7 4-3 5a3 3 0 0 0 6 0"/>
-      </svg>
-      <div><h1>local-legal</h1><p>Assistant juridique local</p></div>
+  <section id="loading" class="gate">
+    <img src="logo.svg" width="46" height="46" alt="Public AI">
+    <p role="status">Connexion au serveur…</p>
+    <button class="btn" id="retry" hidden>Réessayer</button>
+    <noscript>Activez JavaScript dans votre navigateur pour utiliser l’assistant.</noscript>
+  </section>
+  <main id="login" hidden>
+    <div class="login-art">
+      <div><div class="brand"><img src="logo.svg" alt="" width="42" height="42">Public AI</div>
+        <p class="signature">L’assistant documentaire libre du service public</p></div>
+      <div class="intro">
+        <img src="mairie.svg" alt="">
+        <h1>Un accès simple<br>à vos documents</h1>
+        <p>Retrouvez un passage, comparez deux textes ou préparez une synthèse avec les sources à l’appui.</p>
+      </div>
+      <div class="privacy"><span data-icon="shield"></span>Vos documents restent sur votre serveur</div>
     </div>
-    <div class="side-scroll">
-      <div class="conv-head">
-        <span class="side-h" style="margin:6px 4px">Conversations</span>
-        <button class="conv-new" onclick="newConversation()" title="Nouvelle conversation">+&nbsp;Nouvelle</button>
-      </div>
-      <div id="conv-list"><div class="side-empty">chargement…</div></div>
-
-      <div class="side-h">Grounder la conversation</div>
-      <div class="g-item web" id="web-toggle">
-        <span class="g-check">✓</span><span class="g-name">🌐 Recherche internet</span>
-      </div>
-      <div class="g-web-note">Envoie votre question à un moteur externe (DuckDuckGo). À n'utiliser que pour des recherches non confidentielles.</div>
-      <div id="legalref-section" hidden>
-        <div class="lr-head">📚 Légifrance (local)</div>
-        <div id="legalref-scopes" class="lr-scopes"></div>
-        <button type="button" id="legalref-open" class="lr-add">＋&nbsp; Ajouter une base…</button>
-        <div id="legalref-picker" class="lr-picker" hidden>
-          <input id="legalref-search" class="lr-search" type="search" autocomplete="off"
-                 placeholder="Rechercher un code, une juridiction…" aria-label="Rechercher une base">
-          <div id="legalref-results" class="lr-results"></div>
+    <section class="login-form">
+      <form id="sign-in">
+        <div class="org"><span data-icon="building"></span><span data-org></span></div>
+        <h2>Connexion</h2>
+        <p>Saisissez la clé d’accès fournie par votre administrateur.</p>
+        <label for="key">Clé d’accès</label>
+        <div class="password">
+          <input id="key" type="password" maxlength="512" placeholder="Votre clé d’accès" required autocomplete="current-password" spellcheck="false">
+          <button type="button" class="bare" id="show-key" aria-label="Afficher la clé"><span data-icon="eye"></span></button>
         </div>
-        <div class="g-web-note">Codes &amp; jurisprudence publics, interrogés <b>en local</b> (rien ne sort). Choisissez la base à cibler.</div>
-      </div>
-      <div class="side-h">Affaires</div>
-      <div id="ground-list"><div class="side-empty">chargement…</div></div>
-    </div>
-    <div class="side-foot">
-      <button class="side-btn" id="manage-btn" onclick="toggleAdmin()">⚙&nbsp; Gérer les affaires</button>
-    </div>
-  </aside>
-  <div class="scrim" id="scrim" onclick="closeSidebar()"></div>
-
-  <!-- ===== MAIN ===== -->
-  <main class="main">
-    <div class="topbar">
-      <button class="burger" onclick="openSidebar()">☰</button>
-      <h2 id="main-title">Conversation</h2>
-      <span class="sub" id="ground-sub"></span>
-    </div>
-
-    <!-- Conversation -->
-    <section id="view-chat" class="view">
-      <div id="chat">
-        <div class="welcome" id="welcome">
-          <div class="big">⚖️</div>
-          <h3>Posez votre question</h3>
-          <p><b>Choisissez d'abord vos sources</b> dans le panneau de gauche : une ou plusieurs affaires, une base Légifrance (code, juridiction), ou la recherche internet. C'est ce qui fonde la réponse sur des pièces citables.</p>
-          <p class="welcome-warn">Sans aucune sélection, rien n'est recherché : la réponse provient du <b>modèle seul</b>, sans source vérifiable.</p>
-        </div>
-      </div>
-      <div class="composer-wrap">
-        <div class="presets" id="presets">
-          <button type="button" class="preset" data-p="chrono">🕒 Chronologie</button>
-          <button type="button" class="preset" data-p="synthese">⚖️ Synthèse</button>
-          <button type="button" class="preset" data-p="contradictions">🔍 Contradictions</button>
-          <button type="button" class="preset" data-p="parties">📇 Parties &amp; pièces</button>
-        </div>
-        <form id="form" class="ask">
-          <textarea id="input" class="q" rows="1" placeholder="Écrivez votre question…"></textarea>
-          <button type="submit" id="send" class="btn-send" title="Envoyer">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4 20-7z"/></svg>
-          </button>
-        </form>
-        <div class="composer-hint">Les réponses citent leurs sources et doivent être vérifiées par un professionnel du droit.</div>
-      </div>
-    </section>
-
-    <!-- Affaires (admin) -->
-    <section id="view-admin" class="view" hidden>
-      <div class="admin-scroll"><div class="admin-inner">
-        <div class="create">
-          <h2>Nouvelle affaire</h2>
-          <p class="sub">Liez une affaire à un dossier de votre Mac. Il sera indexé et resynchronisé automatiquement à chaque changement de fichier.</p>
-          <div class="field"><label>Nom de l'affaire</label><input id="new-name" placeholder="ex : Dupont c/ Martin"></div>
-          <div class="field"><label>Chemin du dossier</label><input id="new-path" class="mono" placeholder="/Users/vous/Documents/Dossiers/Dupont"></div>
-          <div class="foot">
-            <span class="hint">Astuce : dans le Finder, ⌥ + clic droit sur le dossier → « Copier … comme nom de chemin ».</span>
-            <button class="btn primary" onclick="createAffaire()">Créer &amp; indexer</button>
-          </div>
-        </div>
-        <div id="affaires-list"><div class="empty">chargement…</div></div>
-      </div></div>
+        <p class="error" role="alert" hidden></p>
+        <button class="btn primary" type="submit">Se connecter <span data-icon="arrow"></span></button>
+        <details>
+          <summary>Où trouver ma clé d’accès&nbsp;?</summary>
+          <p>Votre service informatique vous fournit une clé de lecture. Pour créer et alimenter des bases, utilisez une clé d’administration. Les clés initiales se trouvent dans le fichier privé <code>.env</code> sur le serveur.</p>
+        </details>
+      </form>
     </section>
   </main>
-</div>
-
-<!-- Librairies vendorées localement (aucun appel réseau externe) -->
-<script src="vendor/marked.min.js"></script>
-<script src="vendor/purify.min.js"></script>
-<!-- Code applicatif (render.js avant app.js : il expose renderMarkdown/escapeHtml) -->
-<script src="render.js"></script>
-<script src="app.js"></script>
+  <div class="shell" id="app" hidden>
+    <a class="skip" href="#main">Aller au contenu</a>
+    <aside id="sidebar" aria-label="Navigation">
+      <div class="brand"><img src="logo.svg" alt="" width="38" height="38">Public AI
+        <button class="bare" id="hide-sidebar" aria-label="Masquer le panneau" title="Masquer le panneau"><span data-icon="panel"></span></button>
+      </div>
+      <nav aria-label="Espace de travail">
+        <button class="btn primary" id="new"><span data-icon="edit"></span>Nouvelle conversation</button>
+        <button class="nav" id="library"><span data-icon="library"></span>Bases documentaires<span class="count" id="base-count"></span></button>
+        <button class="nav" id="search"><span data-icon="find"></span>Rechercher un extrait</button>
+      </nav>
+      <div class="history-head"><h2>Historique</h2>
+        <button class="bare" id="filter-history" title="Filtrer les conversations" aria-label="Filtrer les conversations" aria-expanded="false" aria-controls="history-query"><span data-icon="find"></span></button>
+      </div>
+      <input id="history-query" type="search" aria-label="Filtrer les conversations" placeholder="Titre de conversation" hidden>
+      <div id="history"></div>
+      <div class="sidebar-bottom">
+        <button class="nav" id="service"><span data-icon="server"></span>État du serveur<span class="dot" data-health></span></button>
+        <button class="nav" id="help"><span data-icon="help"></span>Aide</button>
+        <div class="account">
+          <span class="avatar"><span data-icon="user"></span></span>
+          <span id="role"></span>
+          <button class="bare" id="sign-out" title="Se déconnecter" aria-label="Se déconnecter"><span data-icon="logout"></span></button>
+        </div>
+      </div>
+    </aside>
+    <button type="button" tabindex="-1" class="scrim" aria-label="Fermer le panneau" hidden></button>
+    <main id="main" tabindex="-1">
+      <header>
+        <button id="show-sidebar" class="bare" aria-label="Afficher le panneau" title="Afficher le panneau"><span data-icon="menu"></span></button>
+        <div class="org"><span data-icon="building"></span><span data-org></span></div>
+        <button class="bare" id="export" hidden title="Exporter la conversation en Markdown" aria-label="Exporter la conversation en Markdown"><span data-icon="download"></span></button>
+        <button class="model" id="model"><span class="dot" data-health></span><span id="model-name">Serveur local</span><span data-icon="down"></span></button>
+      </header>
+      <section id="workspace" class="home" aria-label="Assistant documentaire">
+        <div id="chat" hidden>
+          <div class="thread" id="thread"></div>
+        </div>
+        <div class="compose">
+          <div id="welcome">
+            <img src="mairie.svg" alt="" width="226" height="95">
+            <h1>Interrogez vos documents</h1>
+            <p>Joignez un document ou interrogez les bases de votre service.</p>
+          </div>
+          <form id="question">
+            <input id="attachment-file" type="file" accept=".pdf,.docx,.odt,.xlsx,.csv,.txt,.md" hidden>
+            <div id="attachment-preview" hidden>
+              <span data-icon="doc"></span>
+              <div aria-live="polite">
+                <strong id="attachment-name"></strong>
+                <span class="caption"><span id="attachment-size"></span> · Ce fil uniquement</span>
+              </div>
+              <button type="button" class="link" id="summarize-attachment">Résumer</button>
+              <button type="button" class="bare" id="remove-attachment" title="Retirer de la question" aria-label="Retirer la pièce jointe"><span data-icon="close"></span></button>
+            </div>
+            <textarea id="input" maxlength="4000" rows="2" placeholder="Posez une question sur vos documents…" aria-label="Votre question" required></textarea>
+            <div id="web-preview" hidden><span data-icon="globe"></span><span id="web-terms"></span>
+              <button type="button" class="bare" id="remove-web" aria-label="Retirer la recherche Web"><span data-icon="close"></span></button>
+            </div>
+            <div class="tools">
+              <button type="button" class="scope" id="attach" title="Joindre un document à cette conversation" aria-label="Joindre un document"><span data-icon="paperclip"></span><span>Joindre</span></button>
+              <button type="button" class="scope" id="scope" aria-haspopup="dialog"><span data-icon="folder"></span><span id="scope-name">Choisir les bases</span><span data-icon="down"></span></button>
+              <button type="button" class="scope" id="web-toggle" aria-pressed="false" aria-haspopup="dialog" title="Ajouter une recherche Web" hidden><span data-icon="globe"></span>Web</button>
+              <button type="submit" class="send" id="send" title="Envoyer" aria-label="Envoyer"><span data-icon="up"></span></button>
+            </div>
+          </form>
+          <div class="helper" id="guide" hidden></div>
+          <div id="suggestions">
+            <button type="button" data-preset="summary"><span data-icon="doc"></span>Synthétiser un dossier</button>
+            <button type="button" data-preset="compare"><span data-icon="compare"></span>Comparer des textes</button>
+            <button type="button" data-preset="dates"><span data-icon="calendar"></span>Identifier les échéances</button>
+          </div>
+        </div>
+        <footer><span data-icon="lock"></span>Documents traités localement <span>·</span> Vérifiez les sources avant toute décision.</footer>
+      </section>
+      <section id="catalog" class="page" hidden>
+        <div class="inner">
+          <button type="button" class="link return"><span data-icon="back"></span>Conversation</button>
+          <div class="page-head"><h1>Bases documentaires</h1><button id="create" class="btn primary"><span data-icon="plus"></span>Nouvelle base</button></div>
+          <p class="lead" id="totals"></p>
+          <div class="reader-info" hidden><span data-icon="lock"></span><span>Accès en lecture. Vous pouvez joindre un document à votre conversation. L’import dans une base est réservé à l’administration.</span></div>
+          <input type="search" id="filter" placeholder="Rechercher une base…" aria-label="Rechercher une base">
+          <div id="list"></div>
+        </div>
+      </section>
+      <section id="lookup" class="page" hidden>
+        <div class="inner">
+          <button type="button" class="link return"><span data-icon="back"></span>Conversation</button>
+          <h1>Rechercher un extrait</h1>
+          <p class="lead">Consultez directement les passages retrouvés dans les bases sélectionnées.</p>
+          <form id="lookup-form">
+            <input id="query" type="search" maxlength="4000" required aria-label="Mots-clés ou question" placeholder="Mots-clés ou question…">
+            <button type="submit" class="btn primary"><span data-icon="find"></span>Rechercher</button>
+          </form>
+          <button type="button" id="lookup-scope" class="scope" aria-haspopup="dialog"><span data-icon="folder"></span><span id="lookup-name">Choisir les bases</span><span data-icon="down"></span></button>
+          <div id="results" role="status"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <dialog id="dialog" aria-labelledby="modal-title">
+    <div class="modal-head">
+      <h2 id="modal-title"></h2>
+      <button class="bare" aria-label="Fermer" id="close"><span data-icon="close"></span></button>
+    </div>
+    <div id="modal"></div>
+    <p class="error" id="modal-error" role="alert" hidden></p>
+  </dialog>
+  <p role="status" id="toast" hidden></p>
 </body>
 </html>

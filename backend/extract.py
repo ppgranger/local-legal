@@ -1,25 +1,16 @@
-"""
-Extraction de texte brut à partir des formats d'un dossier juridique :
-texte, PDF (avec OCR de secours), Word.
-
-Tout se fait en local :
-- PDF « natifs » (couche texte) → pypdf
-- PDF scannés (images) → OCR local via Tesseract (langue française)
-- .docx → python-docx
-
-Aucune donnée n'est envoyée à un service externe.
-"""
+"""Extraction locale du texte et des tableaux. Les PDF conservent leur pagination."""
 
 import io
 import logging
 from pathlib import Path
+from zipfile import ZipFile
 
 log = logging.getLogger(__name__)
 
 # Extensions prises en charge par le sélecteur de dossier de l'admin.
-SUPPORTED = {".txt", ".md", ".pdf", ".docx"}
+SUPPORTED = {".txt", ".md", ".pdf", ".docx", ".odt", ".csv", ".xlsx"}
 
-# En-dessous de ce nombre de caractères extraits d'un PDF, on considère qu'il
+# En-dessous de ce nombre de caractères extraits d'une page, on considère qu'il
 # s'agit d'un scan sans vraie couche texte et on bascule sur l'OCR.
 _OCR_THRESHOLD = 40
 
@@ -34,20 +25,16 @@ def _pdf_text_pages(data: bytes) -> list[str]:
     return [(page.extract_text() or "") for page in reader.pages]
 
 
-def _pdf_ocr_pages(data: bytes, progress=None) -> list[str]:
-    """OCR local d'un PDF scanné. Nécessite Tesseract (langue fra) + Poppler.
-    `progress(page, total)` est appelé après chaque page (pour le suivi)."""
+def _ocr_page(data: bytes, number: int) -> str:
+    """Ne charger qu'une image à la fois, y compris pour les registres volumineux."""
     import pytesseract
     from pdf2image import convert_from_bytes
 
-    images = convert_from_bytes(data, dpi=_OCR_DPI)
-    total = len(images)
-    pages = []
-    for i, img in enumerate(images):
-        pages.append(pytesseract.image_to_string(img, lang="fra"))
-        if progress:
-            progress(i + 1, total)
-    return pages
+    images = convert_from_bytes(
+        data, dpi=_OCR_DPI, first_page=number, last_page=number, size=2600, timeout=60
+    )
+    with images[0] as img:
+        return pytesseract.image_to_string(img, lang="fra", timeout=90)
 
 
 def _join_pages(pages: list[str]) -> tuple[str, list[int]]:
@@ -70,27 +57,82 @@ def extract_pages(filename: str, data: bytes, progress=None) -> tuple[str, list[
     (txt/md/docx). Renvoie None si le format n'est pas géré."""
     ext = Path(filename).suffix.lower()
 
-    if ext in (".txt", ".md"):
-        return data.decode("utf-8", errors="ignore"), None
+    if ext in (".txt", ".md", ".csv"):
+        if b"\0" in data:
+            raise ValueError("Fichier binaire ou encodage non pris en charge.")
+        try:
+            return data.decode("utf-8-sig"), None
+        except UnicodeDecodeError:
+            return data.decode("cp1252", errors="replace"), None
 
     if ext == ".pdf":
         pages = _pdf_text_pages(data)
-        # PDF scanné (peu ou pas de texte natif) → OCR de secours.
-        if sum(len(p.strip()) for p in pages) < _OCR_THRESHOLD:
+        # Un registre peut mélanger pages natives, scans et annexes numérisées.
+        for i, original in enumerate(pages):
+            if len(original.strip()) >= _OCR_THRESHOLD:
+                continue
             try:
-                pages = _pdf_ocr_pages(data, progress=progress)
-            except Exception as e:
-                # OCR indisponible (Tesseract/Poppler absents) : on renvoie ce
-                # qu'on a plutôt que d'échouer tout le lot.
-                log.warning("OCR indisponible pour %s : %s", filename, e)
+                recognized = _ocr_page(data, i + 1)
+                if len(recognized.strip()) > len(original.strip()):
+                    pages[i] = recognized
+            except Exception as exc:
+                log.warning("OCR indisponible page %d (%s)", i + 1, type(exc).__name__)
+            if progress:
+                progress(i + 1, len(pages))
         full, offsets = _join_pages(pages)
         return full, offsets
+
+    if ext in {".docx", ".xlsx", ".odt"}:
+        with ZipFile(io.BytesIO(data)) as archive:
+            if sum(f.file_size for f in archive.infolist()) > 128 * 1024**2:
+                raise ValueError("Document décompressé trop volumineux.")
+            if ext == ".odt":
+                from defusedxml.ElementTree import fromstring
+
+                root = fromstring(archive.read("content.xml"))
+                return "\n".join(
+                    "".join(p.itertext()) for p in root.iter() if p.tag.endswith(("}p", "}h"))
+                ), None
+
+    if ext == ".xlsx":
+        import openpyxl
+
+        book = openpyxl.load_workbook(
+            io.BytesIO(data), read_only=True, data_only=True, keep_links=False
+        )
+        lines = []
+        try:
+            for sheet in book:
+                if sheet.sheet_state != "visible":
+                    continue
+                if (sheet.max_column or 0) * (sheet.max_row or 0) > 2_000_000:
+                    raise ValueError("Feuille trop volumineuse.")
+                has_values = False
+                for row in sheet.iter_rows(values_only=True):
+                    if not any(value is not None and str(value).strip() for value in row):
+                        continue
+                    if not has_values:
+                        lines.append("# " + sheet.title)
+                        has_values = True
+                    lines.append(" | ".join("" if value is None else str(value) for value in row))
+            return "\n".join(lines), None
+        finally:
+            book.close()
 
     if ext == ".docx":
         import docx
 
         document = docx.Document(io.BytesIO(data))
-        return "\n".join(p.text for p in document.paragraphs), None
+        lines = []
+        for element in document.iter_inner_content():
+            if isinstance(element, docx.table.Table):
+                for row in element.rows:
+                    cells = [c.text for c in row.cells]
+                    if any(value.strip() for value in cells):
+                        lines.append(" | ".join(cells))
+            else:
+                lines.append(element.text)
+        return "\n".join(lines), None
 
     return None
 

@@ -1,93 +1,109 @@
-# local-legal — la base PostgreSQL ET le backend tournent dans Docker.
-# Seul OLLAMA reste natif : c'est le seul composant qui a besoin du GPU Metal
-# (Docker Desktop ne l'expose pas au conteneur). Le backend en conteneur atteint
-# Ollama via host.docker.internal.
-#
-# Surveillance des dossiers d'affaires : le backend utilise le POLLING
-# (WATCH_MODE=polling), parce que les écritures de l'hôte ne remontaient pas au
-# conteneur. Ce n'est PLUS vrai — remesuré le 30/07/2026 : un fichier créé côté
-# hôte sous le montage $HOME est bien vu de l'intérieur. Le polling reste le
-# défaut, faute d'avoir vérifié cette propagation ailleurs que sur cette machine.
-# Pour l'essayer : WATCH_MODE=fsevents, qui dans un conteneur ne choisit pas
-# fsevents mais l'observateur natif du système — donc inotify.
-# Le dossier personnel ($HOME) est monté pour lire les dossiers d'affaires et y
-# écrire les local-legal.md.
-#
-# Démarrage :
-#   brew services start ollama          # LLM + embeddings (GPU Metal), natif
-#   docker compose up -d --build        # PostgreSQL + pgvector + backend
-#   open http://localhost:8000
-#
-# Le code du backend est MONTÉ, pas copié : éditer un fichier de backend/ prend
-# effet à chaud. `--build` ne sert plus qu'à requirements.txt ou au Dockerfile.
-
+# L'installateur crée le .env, choisit les profils et prépare les modèles.
+# Aucun port de base de données ou de moteur d'IA n'est publié.
 services:
   postgres:
-    image: pgvector/pgvector:pg16
-    container_name: local-legal-postgres
+    image: pgvector/pgvector:1.0.0-pg16
     environment:
       POSTGRES_DB: local_legal
       POSTGRES_USER: local_legal
-      # Mot de passe par défaut pour un usage LOCAL uniquement. À CHANGER (et à
-      # sortir dans un secret / .env) pour tout déploiement partagé.
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local_legal}
-    ports:
-      - "127.0.0.1:5432:5432"   # exposé sur localhost uniquement
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Lancez l'installateur pour créer les secrets}
     volumes:
       - pg_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U local_legal -d local_legal"]
-      interval: 10s
+      test: ["CMD", "pg_isready", "-U", "local_legal", "-d", "local_legal"]
+      interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 20
+    restart: unless-stopped
+
+  ollama:
+    profiles: [engine]
+    image: ollama/ollama:0.40.26
+    environment:
+      OLLAMA_NO_CLOUD: "1"
+      OLLAMA_NUM_PARALLEL: "1"
+    volumes:
+      - models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
     restart: unless-stopped
 
   backend:
     build: ./backend
-    container_name: local-legal-backend
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
     environment:
-      OLLAMA_HOST: http://host.docker.internal:11434
-      DATABASE_URL: postgresql://local_legal:${POSTGRES_PASSWORD:-local_legal}@postgres:5432/local_legal
-      CHAT_MODEL: mistral-small3.2
-      # Pas d'EMBED_MODEL ici : le défaut vient de backend/config.py (bge-m3),
-      # servi par Ollama comme le modèle de chat. Le forcer ici risquerait de
-      # pointer un modèle non « pull »é côté Ollama.
+      OLLAMA_HOST: ${APP_OLLAMA_HOST:-http://ollama:11434}
+      DATABASE_URL: postgresql://local_legal:${POSTGRES_PASSWORD:?Mot de passe requis}@postgres:5432/local_legal
       LOCAL_LEGAL_DATA: /app/data
+      LOCAL_LEGAL_ROOT: /documents
+      LOCAL_LEGAL_ADMIN_TOKEN: ${LOCAL_LEGAL_ADMIN_TOKEN:?Lancez l'installateur pour créer un jeton}
+      LOCAL_LEGAL_USER_TOKEN: ${LOCAL_LEGAL_USER_TOKEN:-}
+      ORGANIZATION_NAME: ${ORGANIZATION_NAME:-Service documentaire}
+      MAX_UPLOAD_MB: "${MAX_UPLOAD_MB:-50}"
+      COOKIE_SECURE: "${COOKIE_SECURE:-false}"
+      WEB_SEARCH_ENABLED: "${WEB_SEARCH_ENABLED:-true}"
+      WEB_SITES_ENABLED: "${WEB_SITES_ENABLED:-true}"
+      CHAT_MODEL: ${CHAT_MODEL:-auto}
+      HARDWARE_RAM_GB: "${HARDWARE_RAM_GB:-}"
+      HARDWARE_VRAM_GB: "${HARDWARE_VRAM_GB:-}"
+      HARDWARE_ACCELERATOR: "${HARDWARE_ACCELERATOR:-}"
+      NUM_CTX: "${NUM_CTX:-}"
+      EMBED_MODEL: ${EMBED_MODEL:-bge-m3}
+      EMBED_DIM: "${EMBED_DIM:-1024}"
+      EMBED_QUERY_PREFIX: "${EMBED_QUERY_PREFIX:-}"
+      EMBED_PASSAGE_PREFIX: "${EMBED_PASSAGE_PREFIX:-}"
+      EMBED_BATCH_SIZE: "${EMBED_BATCH_SIZE:-32}"
+      EMBED_CONCURRENCY: "${EMBED_CONCURRENCY:-1}"
+      MAX_HISTORY_MESSAGES: "${MAX_HISTORY_MESSAGES:-20}"
+      FTS_CONFIG: ${FTS_CONFIG:-french}
+      SEARCH_CANDIDATES: "${SEARCH_CANDIDATES:-40}"
+      RRF_K: "${RRF_K:-60}"
+      VERIFY_ENABLED: "${VERIFY_ENABLED:-true}"
+      VERIFY_MAX_REVISIONS: "${VERIFY_MAX_REVISIONS:-1}"
+      VERIFY_MODEL: "${VERIFY_MODEL:-}"
       WATCH_MODE: polling
-      WATCH_POLL_INTERVAL: "15"
+      WATCH_POLL_INTERVAL: "${WATCH_POLL_INTERVAL:-15}"
     ports:
-      # exposé sur localhost uniquement (données confidentielles, pas d'auth).
-      # Pour un accès réseau, ajouter une authentification AVANT de changer ceci.
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:${APP_PORT:-8000}:8000"
     volumes:
-      # Le code source, monté PAR-DESSUS la copie figée par le build. Éditer un
-      # fichier de backend/ suffit : plus de `--build` pour changer une ligne, et
-      # `--reload` ci-dessous redémarre le processus tout seul. Un rebuild ne
-      # reste nécessaire que pour requirements.txt ou le Dockerfile.
-      - ./backend:/app
-      - ./data:/app/data          # état : registre, conversations, index_state
-      - ${HOME}:${HOME}           # dossiers d'affaires (lecture) + local-legal.md (écriture)
-    # Le rechargeur repose sur inotify, et les écritures de l'HÔTE lui parviennent
-    # bien à travers le partage de fichiers — vérifié sur les trois façons d'écrire
-    # un fichier (touch, réécriture en place, tmp + rename comme un éditeur).
-    # Ne surveille que les *.py : /app/data est dans l'arbre monté, mais le
-    # registre et l'index_state que le backend y écrit ne déclenchent rien.
-    # Si un jour la propagation cesse (version de Docker Desktop, autre partage),
-    # l'échappatoire est WATCHFILES_FORCE_POLLING=true dans l'environnement.
-    command: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+      - ./data:/app/data
+      - type: bind
+        source: ${CORPUS_DIR:-./data/corpus}
+        target: /documents
+        bind:
+          create_host_path: false
     depends_on:
       postgres:
-        condition: service_healthy   # attend que la base soit prête, pas juste démarrée
+        condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c",
-             "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/health').status==200 else 1)"]
-      interval: 30s
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"]
+      interval: 10s
       timeout: 5s
-      retries: 3
-      start_period: 20s
+      retries: 12
+      start_period: 15s
+    restart: unless-stopped
+
+  gateway:
+    profiles: [lan]
+    image: caddy:2.11.9-alpine
+    environment:
+      LAN_IP: ${LAN_IP:-127.0.0.1}
+    ports:
+      - "${LAN_IP:-127.0.0.1}:${LAN_PORT:-8443}:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on:
+      backend:
+        condition: service_healthy
     restart: unless-stopped
 
 volumes:
   pg_data:
+  models:
+  caddy_data:

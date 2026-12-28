@@ -1,61 +1,58 @@
-"""
-Loads the example corpus (data/corpus) as a case named "Corpus général", through
-the backend API. Indexing always goes through HTTP — the backend is the only
-thing that writes to the database.
+"""Inscrire un dossier du serveur, sans modifier ni supprimer une base préexistante."""
 
-Needs the backend running (docker compose up -d, or ./backend/run.sh).
-Usage: python ingest.py
-"""
-
+import argparse
+import getpass
 import json
 import os
 import urllib.error
 import urllib.request
-from pathlib import Path
-
-API = os.environ.get("API", "http://localhost:8000")
-CORPUS_DIR = os.path.abspath(
-    str(os.environ.get("CORPUS_DIR", Path(__file__).resolve().parent.parent / "data" / "corpus"))
-)
-NAME = "Corpus général"
 
 
-def main() -> None:
-    try:
-        with urllib.request.urlopen(API + "/affaires") as r:
-            existing = next((a for a in json.load(r)["affaires"] if a["name"] == NAME), None)
-    except urllib.error.URLError:
-        print(f"❌ Backend injoignable sur {API}. Lance d'abord ./backend/run.sh")
-        return
-
-    if existing and existing.get("path") == CORPUS_DIR:
-        urllib.request.urlopen(
-            urllib.request.Request(API + f"/affaires/{existing['id']}/rescan", method="POST")
-        )
-        print(f"Affaire « {NAME} » déjà présente — resynchronisée.")
-        return
-
-    if existing:
-        # Case exists but points somewhere else — recreate it cleanly.
-        urllib.request.urlopen(
-            urllib.request.Request(API + f"/affaires/{existing['id']}", method="DELETE")
-        )
-
-    data = json.dumps({"name": NAME, "path": CORPUS_DIR}).encode()
-    req = urllib.request.Request(
-        API + "/affaires",
-        data=data,
-        headers={"Content-Type": "application/json"},
-        method="POST",
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("name", nargs="?", default="Corpus général")
+    parser.add_argument(
+        "path", nargs="?", default=".", help="Chemin relatif à la racine du serveur"
     )
+    parser.add_argument("--port", type=int, default=int(os.getenv("APP_PORT", "8000")))
+    args = parser.parse_args()
+    token = os.getenv("LOCAL_LEGAL_ADMIN_TOKEN") or getpass.getpass("Clé d’administration : ")
+    api = f"http://127.0.0.1:{args.port}"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def call(endpoint, data=None):
+        req = urllib.request.Request(
+            api + endpoint,
+            data=json.dumps(data).encode() if data is not None else None,
+            headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+        )
+        with opener.open(req, timeout=60) as response:
+            return json.load(response)
+
     try:
-        with urllib.request.urlopen(req):
-            print(
-                f"Affaire « {NAME} » créée sur {CORPUS_DIR}. "
-                f"Indexation en cours (voir l'onglet « Affaires »)."
+        existing = next(
+            (
+                a
+                for a in call("/affaires")["affaires"]
+                if a["name"].casefold() == args.name.casefold()
+            ),
+            None,
+        )
+        if existing:
+            parser.exit(
+                1, f"Base déjà présente ({existing['id']}). Synchronisez-la depuis l’interface.\n"
             )
-    except urllib.error.HTTPError as e:
-        print("Erreur:", e.read().decode())
+        result = call("/affaires", {"name": args.name, "path": args.path})
+        print(
+            f"Base {result['name']} enregistrée ({result['id']}). Suivez l’indexation dans le navigateur."
+        )
+    except urllib.error.HTTPError as error:
+        parser.exit(
+            1,
+            f"Erreur HTTP {error.code}. Vérifiez la clé, le nom et le dossier dans l’interface.\n",
+        )
+    except OSError:
+        parser.exit(1, f"Service indisponible sur {api}. Vérifiez le statut du serveur.\n")
 
 
 if __name__ == "__main__":

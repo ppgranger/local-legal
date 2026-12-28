@@ -1,616 +1,1231 @@
-const WEB = '__internet__';
-const LEGALREF = '__legalref__';
-let affaires = [];
-let selected = new Set();
-let messages = [];          // messages de la conversation courante {role, content, sources?}
-let conversations = [];     // résumés (id, title, updated_at…)
-let currentConvId = null;   // conversation ouverte (null = nouvelle, pas encore sauvée)
-let openCtx = null;
-let busy = false;
+'use strict';
 
-/* ---------- data ---------- */
-async function loadAffaires(){
-  const res = await fetch('/affaires');
-  affaires = (await res.json()).affaires;
-  selected = new Set([...selected].filter(id => id === WEB || id.startsWith(LEGALREF) || affaires.some(a => a.id === id)));
+const $ = selector => document.querySelector(selector);
+const all = selector => [...document.querySelectorAll(selector)];
+const modal = $('#dialog');
+const input = $('#input');
+const fileInput = $('#attachment-file');
+const questionForm = $('#question');
+const mobile = matchMedia('(max-width: 800px)');
+let session = {}, server = {}, bases = [], conversations = [], selected = new Set();
+let current = null, messages = [], generation = null, lastView = 'workspace';
+let sessionId = 0, conversationRequest = 0, historyRequest = 0, baseRequest = 0, lookupRequest = 0;
+let toastTimer, locked = false;
+let watchUntil = 0, lastBaseCheck = 0;
+let webTerms = '';
+// Un File reste local jusqu’à l’envoi. Une pièce enregistrée ne circule ensuite que par son identifiant.
+let attachment = null, automaticBase = false;
+
+// Les onglets partagent les cookies de session. Au changement de compte,
+// effacer les documents et conversations encore affichés pour le compte précédent.
+const sessionChanges = typeof BroadcastChannel === 'function' ? new BroadcastChannel('ll:session') : null;
+if (sessionChanges) sessionChanges.onmessage = () => location.reload();
+window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
+const isAdmin = () => session.role === 'admin';
+const indexBusy = b => ['crawling', 'indexing', 'context'].includes(b.indexing?.state);
+const baseURL = id => '/affaires/' + encodeURIComponent(id);
+const conversationURL = id => '/conversations/' + encodeURIComponent(id);
+
+all('[data-icon]').forEach(span => span.outerHTML = icon(span.dataset.icon));
+
+function toast(message) {
+  clearTimeout(toastTimer);
+  $('#toast').textContent = message;
+  $('#toast').hidden = false;
+  toastTimer = setTimeout(() => { $('#toast').hidden = true; }, 5000);
 }
 
-/* ---------- Légifrance : bases sélectionnables ----------
-   Le référentiel expose ~170 bases (6 fonds de jurisprudence + tous les codes).
-   Une liste déroulante native est inutilisable à cette taille : on ouvre un
-   panneau avec un champ de recherche, et on ne rend que ce qui correspond. */
-const legalrefLabels = { [LEGALREF]: 'Tout Légifrance' };  // valeur de scope -> libellé lisible
-let legalrefBases = { jurisprudence: [], codes: [] };      // dernier catalogue connu
-
-async function loadLegalrefBases(){
-  let data = { jurisprudence: [], codes: [] };
-  try { data = await (await fetch('/legalref/bases')).json(); } catch(e){ /* service absent */ }
-  // « Connecté » = le service a répondu avec au moins une base interrogeable.
-  const available = !!((data.jurisprudence && data.jurisprudence.length) || (data.codes && data.codes.length));
-  document.getElementById('legalref-section').hidden = !available;
-  if(!available){
-    // Service déconnecté : on masque la section ET on retire tout scope Légifrance
-    // resté sélectionné (sinon un grounding fantôme partirait vers un service absent).
-    legalrefBases = { jurisprudence: [], codes: [] };
-    closeLegalrefPicker();
-    const scopes = [...selected].filter(x => x.startsWith(LEGALREF));
-    scopes.forEach(x => selected.delete(x));
-    if(scopes.length) renderSidebar();
-    return;
-  }
-  // Le catalogue est seulement mémorisé : la liste n'est rendue qu'à l'ouverture
-  // du panneau et à chaque frappe, donc le poll ne peut plus toucher au DOM
-  // pendant que l'utilisateur cherche.
-  legalrefBases = data;
-  data.jurisprudence.forEach(b => { legalrefLabels[`${LEGALREF}|fond|${b.key}`] = b.label; });
-  data.codes.forEach(c => { legalrefLabels[`${LEGALREF}|code|${c}`] = c; });
+function report(error) {
+  if (error.name === 'AbortError') return;
+  const message = error.message || 'Cette opération a échoué.';
+  if (!modal.open) return toast(message);
+  $('#modal-error').textContent = message;
+  $('#modal-error').hidden = false;
 }
 
-function legalrefScopeLabel(value){
-  if(legalrefLabels[value]) return legalrefLabels[value];
-  const p = value.split('|');                       // fallback si base plus listée
-  return p.length === 3 ? p[2] : 'Légifrance';
-}
-
-/* Recherche insensible à la casse ET aux accents : « penal » doit trouver
-   « Code pénal », sinon le champ est inutilisable au clavier. */
-function legalrefFold(s){
-  return s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
-}
-
-function renderLegalrefResults(){
-  const q = legalrefFold(document.getElementById('legalref-search').value.trim());
-  const box = document.getElementById('legalref-results');
-  const match = label => !q || legalrefFold(label).includes(q);
-  const rows = [];
-
-  const row = (value, label, meta) => {
-    const on = selected.has(value);
-    rows.push(`<div class="lr-opt${on ? ' on' : ''}" data-value="${escapeHtml(value)}" role="option" aria-selected="${on}">
-      <span class="lr-opt-l">${escapeHtml(label)}</span>
-      ${meta ? `<span class="lr-opt-m">${escapeHtml(meta)}</span>` : ''}
-    </div>`);
+function handle(fn) {
+  return async event => {
+    event?.preventDefault();
+    try { await fn(event); } catch (error) { report(error); }
   };
-  const group = title => rows.push(`<div class="lr-grp">${title}</div>`);
+}
 
-  if(match('Tout Légifrance')) { group('Tout'); row(LEGALREF, 'Tout Légifrance', 'codes + jurisprudence'); }
-
-  const juris = (legalrefBases.jurisprudence || []).filter(b => match(b.label));
-  if(juris.length){
-    group('Jurisprudence');
-    juris.forEach(b => row(`${LEGALREF}|fond|${b.key}`, b.label,
-      b.count ? `${b.count.toLocaleString('fr-FR')} décisions` : ''));
+async function request(path, method = 'GET', body, signal) {
+  const started = sessionId;
+  const options = { method, signal, cache: 'no-store', credentials: 'same-origin' };
+  if (body instanceof FormData) options.body = body;
+  else if (body !== undefined) {
+    options.headers = { 'Content-Type': 'application/json' };
+    options.body = JSON.stringify(body);
   }
-  const codes = (legalrefBases.codes || []).filter(c => match(c));
-  if(codes.length){
-    group(`Codes${q ? '' : ` · ${codes.length}`}`);
-    codes.forEach(c => row(`${LEGALREF}|code|${c}`, c, ''));
+  let result;
+  try {
+    result = await fetch(path, options);
+  } catch (error) {
+    if (error.name === 'AbortError') throw error;
+    throw new Error('Serveur inaccessible. Vérifiez la connexion puis réessayez.');
   }
-  box.innerHTML = rows.length ? rows.join('')
-    : `<div class="lr-empty">Aucune base ne correspond à « ${escapeHtml(document.getElementById('legalref-search').value.trim())} ».</div>`;
+  if (started !== sessionId) throw new DOMException('Session terminée', 'AbortError');
+  if (result.status === 401 && path !== '/session') {
+    location.reload();
+    throw new DOMException('Session expirée', 'AbortError');
+  }
+  if (!result.ok) {
+    const data = await result.json().catch(() => ({}));
+    throw new Error(typeof data.detail === 'string' ? data.detail :
+      `Opération impossible (erreur ${result.status}).${result.status === 422 ? ' Vérifiez les champs saisis.' : ''}`);
+  }
+  if (path === '/chat' || path === '/chat/attachment') return result;
+  return result.status === 204 ? {} : await result.json();
+}
 
-  box.querySelectorAll('.lr-opt').forEach(el => {
-    el.onclick = () => {
-      const v = el.dataset.value;
-      selected.has(v) ? selected.delete(v) : selected.add(v);
-      renderSidebar();
-      renderLegalrefResults();     // reflète l'état coché sans refermer : ajouts en série
-    };
+function showDialog(title, html, wide = false) {
+  $('#modal-title').textContent = title;
+  $('#modal-error').hidden = true;
+  modal.classList.toggle('wide', wide);
+  $('#modal').innerHTML = html;
+  if (!modal.open) modal.showModal();
+  modal.scrollTop = 0;
+  $('#modal [autofocus]')?.focus();
+  all('#modal [data-close]').forEach(button => button.onclick = () => modal.close());
+}
+
+function lockDialog(value) {
+  locked = value;
+  all('#dialog button, #dialog input, #dialog textarea, #dialog select').forEach(el => {
+    if (value) {
+      if (!el.disabled) el.dataset.locked = 'yes';
+      el.disabled = true;
+    } else if (el.dataset.locked) {
+      delete el.dataset.locked;
+      el.disabled = false;
+    }
   });
 }
 
-function openLegalrefPicker(){
-  document.getElementById('legalref-picker').hidden = false;
-  document.getElementById('legalref-open').classList.add('on');
-  const s = document.getElementById('legalref-search');
-  s.value = '';
-  renderLegalrefResults();
-  s.focus();
-}
-function closeLegalrefPicker(){
-  document.getElementById('legalref-picker').hidden = true;
-  document.getElementById('legalref-open').classList.remove('on');
-}
-function toggleLegalrefPicker(){
-  document.getElementById('legalref-picker').hidden ? openLegalrefPicker() : closeLegalrefPicker();
-}
-
-/* ---------- conversations ---------- */
-async function loadConversations(){
-  conversations = (await (await fetch('/conversations')).json()).conversations;
-}
-function renderConversations(){
-  const list = document.getElementById('conv-list');
-  if(!conversations.length){ list.innerHTML = '<div class="side-empty">Aucune conversation.</div>'; return; }
-  list.innerHTML = '';
-  conversations.forEach(c => {
-    const el = document.createElement('div');
-    el.className = 'conv-item' + (c.id === currentConvId ? ' on' : '');
-    el.innerHTML = `<span class="ct">${escapeHtml(c.title)}</span>
-      <button class="cbtn" data-ren title="Renommer">✎</button>
-      <button class="cbtn" data-del title="Supprimer">✕</button>`;
-    el.onclick = (e) => { if(!e.target.closest('.cbtn')) openConversation(c.id); };
-    el.querySelector('[data-ren]').onclick = (e) => { e.stopPropagation(); renameConversation(c.id); };
-    el.querySelector('[data-del]').onclick = (e) => { e.stopPropagation(); deleteConversation(c.id); };
-    list.appendChild(el);
+function dialogAction(fn) {
+  return handle(async () => {
+    if (locked) return;
+    $('#modal-error').hidden = true;
+    lockDialog(true);
+    try { await fn(); } finally { lockDialog(false); }
   });
 }
-// Source unique de l'écran d'accueil : le gabarit vit dans index.html et est
-// recopié ici. Le texte était auparavant dupliqué entre les deux fichiers, et
-// une modification n'avait été répercutée que d'un côté.
-const WELCOME_HTML = document.getElementById('welcome')?.outerHTML || '';
-function clearChatDom(){
-  chatEl.innerHTML = WELCOME_HTML;
+
+$('#close').onclick = () => modal.close();
+modal.oncancel = event => { if (locked) event.preventDefault(); };
+
+function sidebar(open) {
+  const small = mobile.matches;
+  $('#app').classList.toggle('folded', !small && !open);
+  $('#app').classList.toggle('drawer', small && open);
+  $('#sidebar').inert = small && !open;
+  $('#main').inert = small && open;
+  $('.scrim').hidden = !small || !open;
+  (open ? $('#hide-sidebar') : $('#show-sidebar')).focus();
 }
-function renderStored(m){
-  if(m.role === 'user'){ addUser(m.content); return; }
-  const row = document.createElement('div'); row.className = 'row bot';
-  row.innerHTML = `<div class="avatar">⚖</div><div class="bubble md"></div>`;
-  row.querySelector('.bubble').innerHTML = warningBanner(m.warnings) + verdictBadge(m.verdict) + renderMarkdown(m.content) + retrievalRecap(m.probes) + sourceChips(m.sources);
-  chatInner().appendChild(row);
+
+function closeDrawer() {
+  if ($('#app').classList.contains('drawer')) sidebar(false);
 }
-function newConversation(){
-  currentConvId = null; messages = [];
-  clearChatDom(); showView('chat'); closeSidebar(); renderConversations();
+
+$('#show-sidebar').onclick = () => sidebar(true);
+$('#hide-sidebar').onclick = () => sidebar(false);
+$('.scrim').onclick = closeDrawer;
+mobile.onchange = () => sidebar(!mobile.matches);
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !modal.open) closeDrawer();
+});
+
+function showView(name) {
+  closeDrawer();
+  lastView = name;
+  for (const id of ['workspace', 'catalog', 'lookup']) $('#' + id).hidden = name !== id;
+  $('#library').setAttribute('aria-current', name === 'catalog' ? 'page' : 'false');
+  $('#search').setAttribute('aria-current', name === 'lookup' ? 'page' : 'false');
+  $('#export').hidden = name !== 'workspace' || !messages.length;
+  if (name === 'catalog') {
+    renderCatalog();
+    $('#filter').focus();
+  } else if (name === 'lookup') $('#query').focus();
+  else if (!mobile.matches) input.focus({ preventScroll: true });
+}
+
+$('#library').onclick = () => showView('catalog');
+$('#search').onclick = () => showView('lookup');
+all('.return').forEach(button => button.onclick = () => showView('workspace'));
+
+$('#show-key').onclick = () => {
+  const field = $('#key');
+  field.type = field.type === 'password' ? 'text' : 'password';
+  $('#show-key').setAttribute('aria-label', field.type === 'password' ? 'Afficher la clé' : 'Masquer la clé');
+  $('#show-key').innerHTML = icon(field.type === 'password' ? 'eye' : 'eye-off');
+};
+
+$('#sign-in').onsubmit = handle(async () => {
+  const button = $('#sign-in [type=submit]');
+  const errorBox = $('#sign-in .error');
+  errorBox.hidden = true;
+  button.disabled = true;
+  try {
+    const data = await request('/session', 'POST', { token: $('#key').value.trim() });
+    $('#key').value = '';
+    sessionChanges?.postMessage('login');
+    await boot(data);
+  } catch (error) {
+    errorBox.hidden = false;
+    errorBox.textContent = error.message;
+    $('#key').focus();
+  } finally { button.disabled = false; }
+});
+
+$('#sign-out').onclick = handle(async () => {
+  generation?.abort();
+  await request('/session', 'DELETE');
+  sessionId++;
+  sessionChanges?.postMessage('logout');
+  location.reload();
+});
+
+async function boot(data) {
+  try {
+    session = data || await request('/session');
+    all('[data-org]').forEach(el => { el.textContent = session.organization || 'Espace documentaire'; });
+    $('#loading').hidden = true;
+    $('#login').hidden = session.authenticated;
+    $('#app').hidden = !session.authenticated;
+    if (!session.authenticated) return;
+    $('#sidebar').inert = mobile.matches;
+    $('#role').textContent = isAdmin() ? 'Administrateur' : 'Lecteur';
+    $('#sign-out').hidden = !session.auth_required;
+    $('#create').hidden = !isAdmin();
+    $('.reader-info').hidden = isAdmin();
+    refreshStatus();
+    await Promise.all([loadBases(true), loadHistory()]);
+  } catch (error) {
+    $('#login').hidden = $('#app').hidden = true;
+    $('#loading').hidden = $('#retry').hidden = false;
+    $('#loading p').textContent = error.message;
+  }
+}
+$('#retry').onclick = () => location.reload();
+
+function modelLabel(model) {
+  if (!model) return 'Serveur local';
+  const [family, tag] = model.split(':');
+  const label = {
+    'ministral-3': 'Ministral 3', 'mistral-small3.2': 'Mistral Small 3.2',
+    'mistral-medium-3.5': 'Mistral Medium 3.5', 'mistral-5-nano': 'Mistral 5 Nano',
+    'mistral-5-flash': 'Mistral 5 Flash'
+  }[family] || family;
+  const size = tag?.match(/^([0-9]+)b/i)?.[1];
+  return size ? label + ' · ' + size + 'B' : label;
+}
+
+async function refreshStatus() {
+  try { server = await request('/status'); }
+  catch (error) {
+    if (error.name === 'AbortError') return;
+    server = { warnings: [error.message] };
+  }
+  const ok = server.status === 'ok';
+  $('#web-toggle').hidden = !server.web_search_enabled;
+  if (webTerms && (!server.web_search_enabled || webDestination(webTerms, server.web_sites_enabled).blocked)) setWebTerms('');
+  all('[data-health]').forEach(el => el.className = 'dot ' + (ok ? 'good' : 'bad'));
+  $('#model-name').textContent = modelLabel(server.chat_model);
+  $('#model').title = ok ? 'Serveur opérationnel' : 'Vérifier l’état du serveur';
+  renderScope();
+}
+
+function showStatus() {
+  const available = bool => bool == null ? 'Inconnu' : bool ? 'Disponible' : 'Indisponible';
+  const verification = [server.verify_model, available(server.verify_installed),
+    server.verify_num_ctx && count(server.verify_num_ctx, 'jeton')].filter(Boolean).join(' · ');
+  const lines = [
+    ['Serveur', location.origin], ['Base de données', available(server.database)],
+    ['Moteur Ollama', available(server.ollama)],
+    ['Recherche Web sur demande', server.web_search_enabled ? 'Autorisée' : 'Désactivée'],
+    ['Lecture et import de sites publics', server.web_sites_enabled ? 'Autorisés' : 'Désactivés'],
+    ['Réponses', server.chat_model && `${server.chat_model} · ${available(server.chat_installed)}`],
+    ['Indexation', server.embed_model && `${server.embed_model} · ${available(server.embed_installed)}`],
+    ['Choix du modèle', server.automatic == null ? null : server.automatic ? 'Automatique' : 'Manuel'],
+    ['Modèle recommandé', server.recommended_model],
+    ['Modèles compatibles', server.compatible_models?.join(', ')],
+    ['Contexte', server.num_ctx && count(server.num_ctx, 'jeton')],
+    ['Vérification automatique', server.verify_enabled == null ? null : server.verify_enabled ? verification : 'Désactivée'],
+    ['Calcul', server.hardware_accelerator?.toUpperCase()],
+    ['Mémoire vive', server.hardware_ram_gb && `${server.hardware_ram_gb} Gio`],
+    ['Mémoire vidéo', server.hardware_vram_gb && `${server.hardware_vram_gb} Gio`]
+  ];
+  showDialog('État du serveur', `
+    <p class="lead">${server.status === 'ok' ? 'Tous les services sont disponibles.' : 'Certains services sont indisponibles.'}</p>
+    ${(server.warnings || []).map(note => warning(note)).join('')}
+    <dl>${lines.filter(([,v]) => v).map(([label, value]) => `<dt>${label}</dt><dd>${esc(value)}</dd>`).join('')}</dl>
+    <div class="actions"><button class="btn" id="refresh">${icon('refresh')}Actualiser</button>
+    <button class="btn primary" data-close>Fermer</button></div>`);
+  $('#refresh').onclick = dialogAction(async () => { await refreshStatus(); showStatus(); });
+}
+$('#service').onclick = $('#model').onclick = showStatus;
+
+$('#help').onclick = () => showDialog('Utiliser Public AI', `
+  <div class="instructions">
+    <h3>Analyser un document dans une conversation</h3>
+    <p>Cliquez sur « Joindre » ou déposez un fichier sur le champ de saisie. Choisissez « Résumer » ou écrivez votre question, puis envoyez-la. Vous pouvez joindre un PDF, DOCX, ODT, XLSX, CSV, TXT ou MD${server.max_upload_mb ? ` de ${Number(server.max_upload_mb)} Mo maximum` : ''}, même sans base sélectionnée.</p>
+    <p>Le texte extrait reste dans ce fil. Vous pouvez poursuivre l’analyse, retirer la pièce de la prochaine question avec la croix, ou cliquer sur son nom dans un message pour la réutiliser. Supprimer la conversation supprime également ses pièces jointes.</p>
+    ${isAdmin() ? `<h3>1. Préparez vos documents</h3>
+      <p>Dans « Bases documentaires », choisissez « Nouvelle base ». Importez des fichiers, associez un dossier du serveur ou indiquez un site public si cette option est activée. Les personnes ayant accès à la base pourront consulter ses documents.</p>` :
+      '<h3>1. Consultez les bases</h3><p>Votre service rattache les documents à des bases thématiques. Contactez un administrateur pour en ajouter.</p>'}
+    <h3>2. Sélectionnez les bases utiles</h3>
+    <p>Utilisez le bouton de dossier sous la question. Changer de bases ouvre une nouvelle conversation. Le fil précédent reste dans l’historique tant que vous avez accès à toutes ses bases.</p>
+    ${server.web_sites_enabled || bases.some(b => b.site_url) ? `<p>Pour interroger un site indexé, choisissez sa base et laissez « Web » désactivé. La recherche combine le sens des phrases et les mots-clés dans la copie locale. Les premières pages sont disponibles pendant l’indexation.</p>` : ''}
+    <h3>3. Posez une question précise</h3>
+    <p>Donnez le sujet, la période et le format attendu. ${mobile.matches
+      ? 'Utilisez le bouton « Envoyer » pour poser votre question. La touche Entrée permet de changer de ligne.'
+      : 'Appuyez sur Entrée pour envoyer ou sur Maj + Entrée pour changer de ligne.'}</p>
+    ${server.web_search_enabled ? `<p>Pour une seule question, cliquez sur Web et saisissez des mots-clés publics à envoyer à DuckDuckGo. ${server.web_sites_enabled ? 'Pour consulter directement un site, collez son adresse HTTPS ou saisissez <code>site:exemple.fr</code> sans autres mots-clés. ' : ''}Votre question, vos documents et l’historique restent sur le serveur.</p>` : ''}
+    <h3>4. Vérifiez les sources</h3>
+    <p>Dépliez les extraits sous la réponse. Pour un fichier d’une base, cliquez sur son nom pour ouvrir l’original. Pour une pièce jointe, consultez votre copie du fichier. Le contrôle automatique ne garantit pas l’exactitude d’une réponse. Utilisez « Rechercher un extrait » pour retrouver un passage dans les bases sans attendre la rédaction.</p>
+    <h3>Public AI</h3>
+    <p>L’assistant documentaire libre du service public. Logiciel libre sous licence GNU AGPL v3.</p>
+    <h3>Historique</h3>
+    <p>Le serveur associe votre historique à votre compte si vous utilisez une clé individuelle. Avec une clé partagée, l’historique est lié au navigateur et la déconnexion vous en fait perdre l’accès. Utilisez le menu de la conversation pour la renommer ou la supprimer. Pour l’exporter en Markdown, ouvrez-la puis utilisez le bouton de téléchargement.</p>
+  </div>`);
+
+async function loadBases(first = false) {
+  const ticket = ++baseRequest;
+  const data = await request('/affaires');
+  if (ticket !== baseRequest) return;
+  lastBaseCheck = Date.now();
+  if (!first && JSON.stringify(data.affaires) === JSON.stringify(bases)) return;
+  const liveIds = items => new Set(items.filter(b => b.path_exists !== false).map(b => b.id));
+  const previous = liveIds(bases);
+  bases = data.affaires;
+  const live = liveIds(bases);
+  const remaining = [...selected].filter(id => live.has(id));
+  if (remaining.length !== selected.size) setScope(remaining, { withdrawn: true });
+  if (first && live.size === 1 && !attachment && !current && !generation) {
+    selected = live;
+    automaticBase = true;
+  }
+  if (!first && (live.size !== previous.size || [...previous].some(id => !live.has(id)))) {
+    // Masquer les anciens titres sans attendre la réponse du serveur, même en cas d’échec.
+    conversations = conversations.filter(c => (c.grounding || []).every(id => live.has(id)));
+    renderHistory();
+    loadHistory().catch(report);
+  }
+  $('#base-count').textContent = bases.length;
+  renderScope();
+  if (lastView === 'catalog') renderCatalog();
+}
+
+function renderScope() {
+  const active = bases.filter(b => selected.has(b.id));
+  const names = active.map(b => b.name);
+  const sitesOnly = active.length > 0 && active.every(b => b.site_url);
+  const label = names.length > 1 ? count(names.length, 'base') + ' sélectionnées' :
+    names[0] || (!bases.length && isAdmin() ? 'Créer une base' : 'Choisir les bases');
+  $('#scope-name').textContent = $('#lookup-name').textContent = label;
+  $('#scope').title = $('#lookup-scope').title = names.join(', ') || label;
+  const guide = $('#guide');
+  const unavailable = server.chat_installed === false || server.ollama === false;
+  let text = '';
+  if (webTerms) text = webDestination(webTerms, server.web_sites_enabled).hint;
+  else if (unavailable) text = attachment || !bases.length
+    ? 'Assistant indisponible. Vérifiez l’état du serveur.'
+    : 'Assistant indisponible. <button class="link">Rechercher directement un extrait</button>';
+  else if (attachment) text = selected.size ? 'La réponse pourra aussi utiliser les bases sélectionnées.' : '';
+  else if (!bases.length && isAdmin())
+    text = 'Joignez un document ou <button class="link">créez votre première base</button>.';
+  else if (sitesOnly) {
+    const pages = active.reduce((n, b) => n + (b.documents || 0), 0);
+    if (pages) {
+      text = `Copie locale · ${count(pages, 'page')} disponible${pages > 1 ? 's' : ''}`;
+      if (active.some(indexBusy)) text += ' · Synchronisation en cours';
+      else if (active.some(b => !b.site_synced_at)) text += ' · Copie partielle';
+    } else text = active.some(indexBusy) ? 'Indexation des premières pages en cours…' :
+      'Aucune page indexée. <button class="link">Voir les bases</button>';
+  } else if (names.length && active.every(b => !b.documents))
+    text = active.some(indexBusy) ? 'Indexation des documents en cours…' :
+      'Aucun document indexé. <button class="link">Voir les bases</button>';
+  guide.hidden = !text;
+  guide.innerHTML = text;
+  if (guide.querySelector('button')) guide.querySelector('button').onclick = () => {
+    if (!bases.length) return createBase();
+    showView(unavailable ? 'lookup' : 'catalog');
+  };
+}
+
+function setScope(ids, { opening = false, withdrawn = false } = {}) {
+  automaticBase = false;
+  const next = new Set(ids);
+  const changed = next.size !== selected.size || [...selected].some(id => !next.has(id));
+  if (changed && !opening) {
+    conversationRequest++;
+    if (withdrawn) generation?.abort();
+    else if (generation) return toast('Arrêtez la génération avant de changer de bases.');
+    if (withdrawn) setWebTerms('');
+    if (current || generation) {
+      const question = withdrawn ? '' : input.value;
+      current = null;
+      messages = [];
+      resetThread();
+      input.value = question;
+      resizeInput();
+      $('#export').hidden = true;
+      renderHistory();
+      toast(withdrawn ? 'Une base est indisponible. Conversation fermée.' :
+        'Nouvelle conversation ouverte pour les bases sélectionnées.');
+    }
+  }
+  selected = next;
+  lookupRequest++;
+  $('#results').replaceChildren();
+  renderScope();
+}
+
+function chooseBases(after) {
+  if (!bases.length) return isAdmin() ? createBase() : showView('catalog');
+  const draft = new Set(selected);
+  const optional = !after && lastView === 'workspace';
+  showDialog('Choisir les bases', `
+    <p class="lead">La recherche portera sur les bases cochées.${optional ? ' Vous pouvez tout décocher pour utiliser une pièce jointe seule.' : ''}${current ? ' Changer de sélection ouvre une nouvelle conversation sans les pièces du fil précédent.' : ''}</p>
+    <input type="search" id="select-filter" aria-label="Filtrer les bases" placeholder="Filtrer les bases…" autofocus>
+    <div class="selection"></div>
+    <div class="actions"><button class="link" id="view-bases">Gérer les bases</button>
+      <button class="btn primary" id="apply">${after ? 'Continuer' : 'Appliquer'}</button></div>`);
+  const render = () => {
+    const items = bases.filter(b => b.path_exists !== false && matches(b.name, $('#select-filter').value));
+    $('.selection').innerHTML = items.map(b => `<label><input type="checkbox" value="${esc(b.id)}" ${draft.has(b.id) ? 'checked' : ''}>
+      <span>${esc(b.name)}<span class="caption">${b.site_url ? 'Copie locale · ' + count(b.documents, 'page') : count(b.documents, 'document')}</span></span></label>`).join('')
+      || '<p class="lead">Aucune base trouvée.</p>';
+    $('#apply').disabled = !optional && !draft.size;
+  };
+  $('#select-filter').oninput = render;
+  $('.selection').onchange = e => {
+    if (e.target.checked && draft.size >= 100) {
+      e.target.checked = false;
+      return report(new Error('Vous pouvez sélectionner jusqu’à 100 bases par recherche.'));
+    }
+    $('#modal-error').hidden = true;
+    if (e.target.checked) draft.add(e.target.value);
+    else draft.delete(e.target.value);
+    $('#apply').disabled = !optional && !draft.size;
+  };
+  $('#view-bases').textContent = isAdmin() ? 'Gérer les bases' : 'Voir les bases';
+  $('#view-bases').onclick = () => { modal.close(); showView('catalog'); };
+  $('#apply').onclick = () => {
+    setScope(draft);
+    modal.close();
+    if (after) after();
+  };
+  render();
+}
+
+$('#scope').onclick = $('#lookup-scope').onclick = () => chooseBases();
+
+function setAttachment(item) {
+  attachment = item;
+  $('#attach').title = item ? 'Remplacer la pièce jointe pour cette question' : 'Joindre un document à cette conversation';
+  $('#attachment-preview').hidden = !item;
+  $('#attachment-name').title = $('#attachment-name').textContent = item?.name || '';
+  $('#attachment-size').textContent = item ? bytes(item.size) : '';
+  $('#summarize-attachment').hidden = !!input.value.trim();
+  $('[data-preset=summary]').hidden = !!item;
+  input.placeholder = item ? 'Posez une question sur la pièce jointe…' : 'Posez une question sur vos documents…';
+  renderScope();
+}
+
+function attachFiles(files) {
+  if (generation || !files.length) return;
+  if (files.length > 1) return toast('Joignez un seul document par question.');
+  const file = files[0];
+  if (!fileInput.accept.split(',').some(ext => file.name.toLowerCase().endsWith(ext)))
+    return toast('Choisissez un document PDF, DOCX, ODT, XLSX, CSV, TXT ou MD.');
+  if (!file.size) return toast('Le document est vide.');
+  if (server.max_upload_mb && file.size > server.max_upload_mb * 1024 ** 2)
+    return toast(`Choisissez un fichier de ${server.max_upload_mb} Mo maximum.`);
+  // Ne pas inclure la base cochée par défaut si l’agent souhaite simplement lire son fichier.
+  if (automaticBase && !current) setScope([]);
+  setAttachment(file);
   input.focus();
 }
-async function openConversation(id){
-  const c = await (await fetch('/conversations/' + id)).json();
-  currentConvId = c.id; messages = c.messages || [];
-  selected = new Set(c.grounding || []);   // restaure le grounding de la conversation
-  clearChatDom();
-  if(messages.length){ const w = document.getElementById('welcome'); if(w) w.remove(); messages.forEach(renderStored); }
-  chatEl.scrollTop = chatEl.scrollHeight;
-  showView('chat'); closeSidebar(); renderSidebar(); renderConversations();
-}
-async function persistConversation(){
-  const title = (messages.find(m => m.role === 'user')?.content || 'Nouvelle conversation').slice(0, 60);
-  if(!currentConvId){
-    const c = await (await fetch('/conversations', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({title})})).json();
-    currentConvId = c.id;
-  }
-  await fetch('/conversations/' + currentConvId, {method:'PUT', headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({title, grounding:[...selected], messages})});
-  await loadConversations(); renderConversations();
-}
-async function deleteConversation(id){
-  if(!confirm('Supprimer cette conversation ?')) return;
-  await fetch('/conversations/' + id, {method:'DELETE'});
-  if(id === currentConvId){ currentConvId = null; messages = []; clearChatDom(); }
-  await loadConversations(); renderConversations();
-}
-async function renameConversation(id){
-  const c = conversations.find(x => x.id === id);
-  const title = prompt('Renommer la conversation :', c ? c.title : '');
-  if(title === null || !title.trim()) return;
-  await fetch('/conversations/' + id, {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({title: title.trim()})});
-  await loadConversations(); renderConversations();
-}
 
-/* ---------- sidebar grounding ---------- */
-function renderLegalrefScopes(){
-  const box = document.getElementById('legalref-scopes');
-  const scopes = [...selected].filter(x => x.startsWith(LEGALREF));
-  box.innerHTML = scopes.map(v =>
-    `<span class="lr-chip" data-scope="${escapeHtml(v)}">${escapeHtml(legalrefScopeLabel(v))}<span class="lr-x">×</span></span>`
-  ).join('');
-  box.querySelectorAll('.lr-chip').forEach(chip => {
-    chip.querySelector('.lr-x').onclick = () => { selected.delete(chip.dataset.scope); renderSidebar(); };
-  });
-}
-function renderSidebar(){
-  document.getElementById('web-toggle').classList.toggle('on', selected.has(WEB));
-  renderLegalrefScopes();
-  const list = document.getElementById('ground-list');
-  if(!affaires.length){
-    list.innerHTML = '<div class="side-empty">Aucune affaire.<br>Cliquez sur « Gérer les affaires ».</div>';
-    updateGroundSub(); return;
-  }
-  list.innerHTML = '';
-  affaires.forEach(a => {
-    const el = document.createElement('div');
-    el.className = 'g-item' + (selected.has(a.id) ? ' on' : '');
-    const busyIdx = a.indexing && (a.indexing.state === 'indexing' || a.indexing.state === 'context');
-    el.innerHTML = `<span class="g-check">✓</span><span class="g-name">${escapeHtml(a.name)}</span><span class="g-count">${busyIdx ? '⏳' : a.documents}</span>`;
-    el.onclick = () => { selected.has(a.id) ? selected.delete(a.id) : selected.add(a.id); renderSidebar(); };
-    list.appendChild(el);
-  });
-  updateGroundSub();
-}
-function updateGroundSub(){
-  const nAff = [...selected].filter(x => x !== WEB && !x.startsWith(LEGALREF)).length;
-  const nLaw = [...selected].filter(x => x.startsWith(LEGALREF)).length;
-  const parts = [];
-  if(nAff) parts.push(`<b>${nAff}</b> affaire${nAff>1?'s':''}`);
-  if(selected.has(WEB)) parts.push('<b>internet</b>');
-  // On NOMME les bases retenues : « Légifrance » seul ne dit pas où l'on cherche,
-  // or c'est ce qui explique qu'une recherche ne remonte rien.
-  if(nLaw){
-    const noms = [...selected].filter(x => x.startsWith(LEGALREF)).map(legalrefScopeLabel);
-    parts.push(noms.length <= 2
-      ? noms.map(n => `<b>${escapeHtml(n)}</b>`).join(' + ')
-      : `<b>${escapeHtml(noms[0])}</b> + ${noms.length - 1} bases`);
-  }
-  // Sans sélection, aucune recherche n'est lancée : la réponse vient du modèle
-  // seul. Le dire franchement — l'ancien libellé « tout le corpus » laissait
-  // croire à une réponse documentée, et à un ratissage de TOUS les dossiers.
-  const sub = document.getElementById('ground-sub');
-  sub.classList.toggle('warn', !parts.length);
-  sub.innerHTML = parts.length
-    ? 'Grounding : ' + parts.join(' + ')
-    : '⚠ Aucune source — <b>modèle seul</b>';
-}
-document.getElementById('web-toggle').onclick = () => {
-  selected.has(WEB) ? selected.delete(WEB) : selected.add(WEB); renderSidebar();
+$('#attach').onclick = () => fileInput.click();
+fileInput.onchange = () => {
+  attachFiles(fileInput.files);
+  fileInput.value = '';
 };
-document.getElementById('legalref-open').onclick = (e) => { e.stopPropagation(); toggleLegalrefPicker(); };
-document.getElementById('legalref-search').oninput = renderLegalrefResults;
-document.getElementById('legalref-picker').onclick = (e) => e.stopPropagation();
-// Fermeture au clic extérieur / à Échap — un panneau ouvert masque la liste des affaires.
-document.addEventListener('click', () => closeLegalrefPicker());
-document.addEventListener('keydown', (e) => { if(e.key === 'Escape') closeLegalrefPicker(); });
+$('#remove-attachment').onclick = () => { setAttachment(null); input.focus(); };
+$('#summarize-attachment').onclick = () => {
+  input.value = 'Résumez le document joint. Présentez les points clés, les décisions et les échéances éventuelles. Citez les pages si elles sont disponibles.';
+  resizeInput();
+  input.focus();
+};
+questionForm.ondragover = event => {
+  if (!event.dataTransfer.types.includes('Files')) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = generation ? 'none' : 'copy';
+  questionForm.classList.toggle('over', !generation);
+};
+questionForm.ondragleave = event => {
+  if (!questionForm.contains(event.relatedTarget)) questionForm.classList.remove('over');
+};
+questionForm.ondrop = event => {
+  questionForm.classList.remove('over');
+  if (!event.dataTransfer.types.includes('Files')) return;
+  event.preventDefault();
+  attachFiles(event.dataTransfer.files);
+};
 
-/* ---------- view switch ---------- */
-function toggleAdmin(){
-  const admin = document.getElementById('view-admin').hidden;
-  showView(admin ? 'admin' : 'chat');
-  closeSidebar();
+function setWebTerms(terms) {
+  webTerms = terms;
+  $('#web-toggle').setAttribute('aria-pressed', String(Boolean(terms)));
+  $('#web-preview').hidden = !terms;
+  $('#web-terms').textContent = terms ? webDestination(terms, server.web_sites_enabled).label + ' · ' + terms : '';
+  $('#web-terms').title = terms;
+  renderScope();
 }
-function showView(name){
-  document.getElementById('view-chat').hidden = name !== 'chat';
-  document.getElementById('view-admin').hidden = name !== 'admin';
-  document.getElementById('main-title').textContent = name === 'admin' ? 'Affaires' : 'Conversation';
-  document.getElementById('manage-btn').innerHTML = name === 'admin' ? '←&nbsp; Retour à la conversation' : '⚙&nbsp; Gérer les affaires';
-  document.getElementById('ground-sub').style.display = name === 'admin' ? 'none' : '';
-  if(name === 'admin') renderAdmin();
-}
-function openSidebar(){ document.getElementById('sidebar').classList.add('open'); document.getElementById('scrim').classList.add('show'); }
-function closeSidebar(){ document.getElementById('sidebar').classList.remove('open'); document.getElementById('scrim').classList.remove('show'); }
 
-/* ---------- admin ---------- */
-function indexStatusHtml(a){
-  const s = a.indexing || {};
-  if(s.state === 'indexing'){
-    let t = `Indexation… fichier ${Math.min((s.done||0)+1, s.total||1)}/${s.total||1}`;
-    if(s.ocr) t += ` — OCR page ${s.ocr.page}/${s.ocr.total}`;
-    if(s.file) t += ` · ${s.file}`;
-    return `<div class="idx"><span class="spin"></span>${escapeHtml(t)}</div>`;
+$('#remove-web').onclick = () => { setWebTerms(''); input.focus(); };
+$('#web-toggle').onclick = () => {
+  showDialog('Recherche Web', `<form id="web-form">
+    <p class="lead">Le Web sera utilisé pour votre prochain message uniquement. Votre question, vos documents et l’historique restent sur le serveur.</p>
+    <label for="web-query">${server.web_sites_enabled ? 'Mots-clés publics ou adresse HTTPS' : 'Mots-clés publics'}</label>
+    <input id="web-query" type="text" autocomplete="off" maxlength="300" required autofocus aria-describedby="web-destination web-privacy" placeholder="${server.web_sites_enabled ? 'Ex. https://exemple.fr/demarches/' : 'Ex. location de salle site:exemple.fr'}">
+    <p class="caption" id="web-destination" aria-live="polite"></p>
+    <p class="caption" id="web-privacy">N’indiquez aucune donnée personnelle ou confidentielle.</p>
+    ${selected.size ? `<label class="web-option"><input id="web-only" type="checkbox"> ${attachment && !current ? 'Web et pièce jointe' : 'Web uniquement'}, sans les bases sélectionnées</label>` : ''}
+    ${current && selected.size ? '<p class="caption">Le mode Web uniquement ouvre une nouvelle conversation sans les pièces du fil précédent.</p>' : ''}
+    <div class="actions"><button type="button" class="btn" data-close>Annuler</button><button type="submit" class="btn primary">Ajouter à cette question</button></div>
+  </form>`);
+  const field = $('#web-query');
+  field.value = webTerms;
+  function preview() {
+    const terms = field.value.trim();
+    const target = webDestination(terms, server.web_sites_enabled);
+    const hint = !terms && server.web_sites_enabled
+      ? 'Collez une adresse HTTPS ou indiquez « site:exemple.fr » seul pour consulter le site. Les recherches avec des mots-clés passent par DuckDuckGo.'
+      : target.hint;
+    const info = $('#web-destination');
+    if (info.textContent !== hint) info.textContent = hint;
+    $('#web-form [type=submit]').disabled = !terms || target.blocked;
   }
-  if(s.state === 'context') return `<div class="idx"><span class="spin"></span>Génération de la note de contexte…</div>`;
+  field.oninput = preview;
+  preview();
+  $('#web-form').onsubmit = handle(() => {
+    const terms = field.value.trim();
+    if (!terms || webDestination(terms, server.web_sites_enabled).blocked) return preview();
+    if ($('#web-only')?.checked) setScope([]);
+    setWebTerms(terms);
+    modal.close();
+    input.focus();
+  });
+};
+function matches(name, query) {
+  const fold = s => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  return fold(name).includes(fold(query.trim()));
+}
+/* Bases documentaires */
+function progress(base) {
+  const idx = base.indexing || {};
+  if (base.path_exists === false) return warning('Le dossier associé est inaccessible.');
+  if (idx.state === 'crawling') return crawlProgress(idx);
+  if (idx.state === 'context') return '<p class="working">Création de la note de contexte…</p>';
+  if (idx.state === 'indexing') {
+    const file = Math.min((idx.done || 0) + 1, idx.total || 1);
+    const page = idx.ocr ? ` · OCR page ${idx.ocr.page}/${idx.ocr.total}` : '';
+    return `<p class="working">Indexation ${Number(file)}/${Number(idx.total || 1)}${esc(page)} · ${esc(idx.file)}</p>`;
+  }
+  if (idx.state === 'error') return warning(idx.error || 'Indexation interrompue. Vérifiez le serveur.');
+  if (idx.failed?.length) return warning(`${count(idx.failed.length, 'fichier')} sans texte indexé.`);
   return '';
 }
-function renderAdmin(){
-  const list = document.getElementById('affaires-list');
-  if(!affaires.length){ list.innerHTML = '<div class="empty">Aucune affaire. Créez-en une ci-dessus en pointant vers un dossier.</div>'; return; }
-  list.innerHTML = '';
-  affaires.forEach(a => {
-    const card = document.createElement('div');
-    card.className = 'card';
-    let badge = '';
-    if(a.path && !a.path_exists) badge = '<span class="badge warn">dossier introuvable</span>';
-    else if(a.has_context) badge = '<span class="badge ok">contexte ✓</span>';
-    // Le chemin est saisi par l'utilisateur : il s'échappe comme tout le reste.
-    // Un dossier peut légitimement s'appeler « Dupont <c/ Martin> » — sans
-    // échappement, son nom serait interprété comme du balisage.
-    const pathLine = `<div class="path">${a.path ? escapeHtml(a.path) : '— aucun dossier lié —'}</div>`;
-    const filesList = (a.files && a.files.length) ? `<details class="files"><summary>${a.files.length} fichier(s) indexé(s)</summary><ul>${a.files.map(f=>`<li>${escapeHtml(f)}</li>`).join('')}</ul></details>` : '';
-    const ctxBtn = a.path ? `<button class="btn sm" data-ctx="${a.id}">Contexte</button>` : '';
-    const rescanBtn = a.path ? `<button class="btn sm" data-rescan="${a.id}">Rescanner</button>` : '';
-    card.innerHTML = `
-      <div class="top">
-        <div style="min-width:0"><h3>${escapeHtml(a.name)} ${badge}</h3>${pathLine}
-          <div class="meta"><span><b>${a.documents}</b> document(s)</span><span><b>${a.chunks}</b> chunk(s)</span></div>${indexStatusHtml(a)}</div>
-        <div class="actions">${ctxBtn}${rescanBtn}<button class="btn sm danger" data-del="${a.id}">Supprimer</button></div>
-      </div>${filesList}<div class="ctx" id="ctx-${a.id}" ${openCtx===a.id?'':'hidden'}></div>`;
-    card.querySelector('[data-del]').onclick = () => deleteAffaire(a.id, a.name);
-    const rb = card.querySelector('[data-rescan]'); if(rb) rb.onclick = () => rescan(a.id);
-    const cb = card.querySelector('[data-ctx]'); if(cb) cb.onclick = () => toggleContext(a.id);
-    list.appendChild(card);
-    if(openCtx === a.id) renderContextEditor(a.id);
-  });
-}
-async function createAffaire(){
-  const name = document.getElementById('new-name').value.trim();
-  const path = document.getElementById('new-path').value.trim();
-  if(!name || !path){ alert('Renseignez le nom ET le chemin du dossier.'); return; }
-  const res = await fetch('/affaires', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name, path}) });
-  if(!res.ok){ let d=await res.text(); try{ d=JSON.parse(d).detail||d; }catch(_){} alert('Création impossible : '+d); return; }
-  document.getElementById('new-name').value=''; document.getElementById('new-path').value='';
-  await loadAffaires(); renderAdmin(); renderSidebar();
-}
-async function deleteAffaire(id, name){
-  if(!confirm(`Supprimer l'affaire « ${name} » de l'index ? (les fichiers du dossier ne sont PAS supprimés)`)) return;
-  await fetch('/affaires/'+id, {method:'DELETE'});
-  selected.delete(id); if(openCtx===id) openCtx=null;
-  await loadAffaires(); renderAdmin(); renderSidebar();
-}
-async function rescan(id){ await fetch('/affaires/'+id+'/rescan', {method:'POST'}); await loadAffaires(); renderAdmin(); renderSidebar(); }
-function toggleContext(id){ openCtx = (openCtx===id)?null:id; renderAdmin(); }
-async function renderContextEditor(id){
-  const box = document.getElementById('ctx-'+id); if(!box) return;
-  box.innerHTML = '<div class="hint">chargement du contexte…</div>';
-  const content = ((await (await fetch('/affaires/'+id+'/context')).json()).content) || '';
-  box.innerHTML = `
-    <textarea id="ctxarea-${id}" placeholder="local-legal.md — note de contexte (éditable)">${escapeHtml(content)}</textarea>
-    <div class="ctx-actions"><button class="btn sm primary" data-save="${id}">Enregistrer</button>
-      <button class="btn sm" data-regen="${id}">Régénérer depuis les pièces</button><span class="saved" id="ctxsaved-${id}"></span></div>
-    <div class="hint">Injecté comme mémoire dans les conversations groundées sur cette affaire. « Régénérer » écrase le fichier.</div>`;
-  box.querySelector('[data-save]').onclick = async () => {
-    await fetch('/affaires/'+id+'/context', { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({content: document.getElementById('ctxarea-'+id).value}) });
-    document.getElementById('ctxsaved-'+id).textContent = 'enregistré ✓';
-  };
-  box.querySelector('[data-regen]').onclick = async () => {
-    const s = document.getElementById('ctxsaved-'+id); s.textContent = 'régénération…';
-    const r = await fetch('/affaires/'+id+'/context/regenerate', {method:'POST'});
-    if(r.ok){ document.getElementById('ctxarea-'+id).value = (await r.json()).content; s.textContent='régénéré ✓'; } else s.textContent='échec';
-  };
-}
 
-/* ---------- chat (streaming) ---------- */
-const chatEl = document.getElementById('chat');
-const form = document.getElementById('form');
-const input = document.getElementById('input');
-const sendBtn = document.getElementById('send');
-
-function chatInner(){
-  let inner = chatEl.querySelector('.chat-inner');
-  if(!inner){ const w=document.getElementById('welcome'); if(w) w.remove(); inner=document.createElement('div'); inner.className='chat-inner'; chatEl.appendChild(inner); }
-  return inner;
-}
-function addUser(text){
-  const row = document.createElement('div'); row.className='row user';
-  row.innerHTML = `<div class="avatar">V</div><div class="bubble"></div>`;
-  row.querySelector('.bubble').textContent = text;
-  chatInner().appendChild(row); chatEl.scrollTop = chatEl.scrollHeight;
-}
-
-form.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const message = input.value.trim();
-  if(!message || busy) return;
-  addUser(message);
-  messages.push({role:'user', content:message});
-  input.value=''; input.style.height='auto';
-  busy = true; sendBtn.disabled = true;
-
-  // bulle assistant
-  const row = document.createElement('div'); row.className='row bot';
-  row.innerHTML = `<div class="avatar">⚖</div><div class="bubble"><div class="status"><span class="dots"><i></i><i></i><i></i></span><span class="stxt">…</span></div></div>`;
-  chatInner().appendChild(row); chatEl.scrollTop = chatEl.scrollHeight;
-  const bubble = row.querySelector('.bubble');
-  const setStatus = (t) => { const s=bubble.querySelector('.stxt'); if(s) s.textContent = t; };
-
-  // Un tour complet enchaîne jusqu'à 4 passes du modèle (rédaction, vérification,
-  // révision, re-vérification) et dure facilement plusieurs minutes sur un 24B
-  // local. Sans temps écoulé ni bouton d'arrêt, l'attente est indiscernable d'un
-  // blocage — d'où le compteur et l'abandon ci-dessous.
-  const startedAt = Date.now();
-  const ctrl = new AbortController();
-  let stopped = false;
-  const fmtDur = (s) => {
-    s = Math.max(0, Math.round(s));
-    return s < 60 ? `${s} s` : `${Math.floor(s/60)} min ${String(s%60).padStart(2,'0')}`;
-  };
-
-  // Suivi des étapes : le serveur annonce chaque phase avec un identifiant `step`,
-  // ce qui permet de mesurer sa durée réelle et de projeter le temps restant à
-  // partir des étapes qu'il reste à parcourir.
-  const est = stepTimes();
-  const samples = {};                 // durées mesurées sur ce tour
-  let curStep = null, curStepAt = startedAt, maxPct = 0;
-  // Sans révision, le tour s'arrête après `verify` ; on ajoute revise/verify2 dès
-  // que le serveur les annonce, plutôt que de promettre un temps qu'on ignore.
-  let plan = ['rag', 'draft', 'verify'];
-  const closeStep = () => {
-    if(curStep) samples[curStep] = (Date.now() - curStepAt) / 1000;
-  };
-  const enterStep = (step) => {
-    if(step === curStep) return;
-    closeStep();
-    if(!plan.includes(step)) plan = plan.concat(step);   // étape non prévue (web, révision…)
-    curStep = step; curStepAt = Date.now();
-  };
-  const projection = () => {
-    const i = plan.indexOf(curStep);
-    if(i < 0) return null;
-    const inStep = (Date.now() - curStepAt) / 1000;
-    // Une étape déjà terminée compte pour sa durée RÉELLE, jamais pour son
-    // estimation : sans ça la barre reculerait à chaque changement d'étape.
-    const eff = (s) => (samples[s] != null ? samples[s] : (est[s] || 0));
-    const cur = Math.max(est[curStep] || 0, 1);
-    const done = plan.slice(0, i).reduce((a, s) => a + eff(s), 0);
-    const rest = plan.slice(i + 1).reduce((a, s) => a + eff(s), 0);
-    const total = done + cur + rest;
-
-    // Avancement DANS l'étape : approche asymptotiquement son budget sans jamais
-    // l'atteindre. Strictement croissant, donc la barre ne peut ni reculer ni se
-    // figer, même quand l'étape dure trois fois plus longtemps que prévu — et
-    // elle n'empiète jamais sur le budget de l'étape suivante.
-    const within = cur * (1 - Math.exp(-inStep / cur));
-    const pct = total ? Math.min(97, ((done + within) / total) * 100) : 0;
-
-    // Le temps restant, lui, a le droit d'AUGMENTER : c'est l'information
-    // honnête quand une étape déborde. Seule la barre doit rester monotone.
-    const overrun = Math.max(0, inStep - cur);
-    const left = Math.max(0, cur - inStep) + rest + overrun * 0.25;
-    return { pct, left };
-  };
-  const paintElapsed = () => {
-    const el = bubble.querySelector('.el-time');
-    if(el) el.textContent = fmtDur((Date.now() - startedAt) / 1000);
-    const p = projection();
-    const bar = bubble.querySelector('.el-fill');
-    // Cliquet de sûreté : la formule est monotone, ce garde-fou couvre les cas
-    // qu'elle ne prévoit pas (étape ajoutée en cours de route, horloge qui saute).
-    if(p) maxPct = Math.max(maxPct, p.pct);
-    if(bar && p) bar.style.width = maxPct.toFixed(1) + '%';
-    const left = bubble.querySelector('.el-left');
-    if(left && p) left.textContent = p.left > 3 ? `il reste ≈ ${fmtDur(p.left)}` : 'bientôt terminé';
-    const hint = bubble.querySelector('.el-hint');
-    if(hint) hint.hidden = (Date.now() - startedAt) < 30000;
-  };
-  const ticker = setInterval(paintElapsed, 1000);
-  // Bloc « barre + écoulé + restant + arrêter », commun au statut initial et à la vérification.
-  const meter = () => `<div class="el-bar"><span class="el-fill"></span></div>`
-    + `<div class="el-row"><span class="el-time">0 s</span><span class="el-left"></span>`
-    + `<button type="button" class="el-stop" title="Arrêter la génération">Arrêter</button></div>`;
-  bubble.querySelector('.status').insertAdjacentHTML('afterend', `<div class="el-wrap">${meter()}</div>`);
-  const bindStop = () => {
-    const b = bubble.querySelector('.el-stop');
-    if(b) b.onclick = () => { stopped = true; ctrl.abort(); };
-  };
-  bindStop();
-
-  let full=''; let sources=[]; let warnings=[]; let verdict=null; let phase=''; let renderScheduled=false; let probes=[];
-  let finished = false;
-  const renderNow = () => {
-    renderScheduled=false; bubble.className='bubble md';
-    const { thinking, answer, open } = splitReasoning(full);
-    // Tant que le tour n'est pas terminé, la jauge reste affichée — y compris
-    // pendant que les tokens arrivent, sinon le bouton « Arrêter » disparaîtrait
-    // au moment où la génération est justement la plus longue à interrompre.
-    // "phase" = statut post-rédaction (vérification / révision), s'il y en a un.
-    const pending = !finished
-      ? `<div class="verify-pending">`
-        + (phase ? `<div class="el-lbl"><span class="dots"><i></i><i></i><i></i></span>${escapeHtml(phase)}</div>` : '')
-        + meter()
-        + `<div class="el-hint" hidden>Un second modèle relit la réponse ligne à ligne. Comptez une passe complète par étape.</div></div>`
-      : '';
-    bubble.innerHTML = warningBanner(warnings) + verdictBadge(verdict) + thinkingBlock(thinking, open)
-      + renderMarkdown(answer) + retrievalRecap(probes) + sourceChips(sources) + pending;
-    paintElapsed(); bindStop();
-    chatEl.scrollTop = chatEl.scrollHeight;
-  };
-  const scheduleRender = () => { if(!renderScheduled){ renderScheduled=true; requestAnimationFrame(renderNow); } };
-
-  // Crée la conversation AVANT le streaming : le serveur y persiste le tour
-  // (filet de sécurité si l'onglet se ferme avant la sauvegarde côté client).
-  if(!currentConvId){
-    try {
-      const c = await (await fetch('/conversations', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({title: message.slice(0,60)})})).json();
-      currentConvId = c.id;
-      await loadConversations(); renderConversations();
-    } catch(_){ /* on tente quand même le chat ; la persistance client prendra le relais */ }
+function renderCatalog() {
+  const items = bases.filter(b => matches(b.name, $('#filter').value));
+  const totals = [count(bases.length, 'base')];
+  for (const site of [false, true]) {
+    const group = bases.filter(b => Boolean(b.site_url) === site);
+    if (group.length) totals.push(count(group.reduce((n, b) => n + (b.documents || 0), 0), site ? 'page' : 'document'));
   }
-
-  try {
-    const res = await fetch('/chat', { method:'POST', headers:{'Content-Type':'application/json'}, signal: ctrl.signal,
-      body:JSON.stringify({message, history:messages.slice(0,-1).map(m => ({role:m.role, content:m.content})), affaires:[...selected], conversation_id: currentConvId}) });
-    if(!res.ok || !res.body){ const t=await res.text(); bubble.className='bubble md'; bubble.innerHTML = renderMarkdown(`**Erreur** (HTTP ${res.status}) : ${t}`); return; }
-
-    const reader = res.body.getReader(); const dec = new TextDecoder(); let buf='';
-    while(true){
-      const {value, done} = await reader.read(); if(done) break;
-      buf += dec.decode(value, {stream:true});
-      let nl; while((nl = buf.indexOf('\n')) >= 0){
-        const line = buf.slice(0, nl).trim(); buf = buf.slice(nl+1);
-        if(!line) continue;
-        let ev; try{ ev = JSON.parse(line); }catch(_){ continue; }
-        if(ev.type === 'status'){
-          if(ev.step) enterStep(ev.step);
-          // `phase` est toujours renseigné : c'est le libellé affiché sous la
-          // réponse une fois la rédaction commencée. Tant qu'aucun token n'est
-          // arrivé, la bulle affiche encore son statut initial.
-          phase = ev.text;
-          if(!full) { setStatus(ev.text); paintElapsed(); } else { scheduleRender(); }
-        }
-        else if(ev.type === 'sources') sources = ev.sources || [];
-        else if(ev.type === 'retrieval'){ probes = ev.probes || []; scheduleRender(); }
-        else if(ev.type === 'warning'){ warnings.push(ev.text); scheduleRender(); }
-        else if(ev.type === 'token'){ full += ev.text; scheduleRender(); }
-        else if(ev.type === 'revised'){ full = ev.text; scheduleRender(); }   // remplace le draft par la version revue
-        else if(ev.type === 'verdict'){ verdict = ev; phase=''; scheduleRender(); }
-        else if(ev.type === 'error'){ full += `\n\n**Erreur : ${ev.text}**`; scheduleRender(); }
+  $('#totals').textContent = totals.join(' · ');
+  $('#filter').hidden = !bases.length;
+  const list = $('#list');
+  if (!items.length) {
+    list.innerHTML = `<div class="empty">${icon('folder')}<h3>${bases.length ? 'Aucun résultat' : 'Aucune base documentaire'}</h3>
+      <p>${bases.length ? 'Essayez un autre nom de base.' : isAdmin() ?
+        'Créez une base pour importer des fichiers' + (server.web_sites_enabled ? ', associer un dossier ou indexer un site public.' : ' ou associer un dossier.') :
+        'Contactez votre administrateur pour ajouter des documents.'}</p></div>`;
+    return;
+  }
+  list.innerHTML = items.map(b => `<article class="base" data-id="${esc(b.id)}">
+    <div class="base-info">
+      <span class="avatar">${icon(b.site_url ? 'globe' : 'folder')}</span>
+      <div><h2>${esc(b.name)}</h2>
+      <p class="caption">${count(b.documents, b.site_url ? 'page' : 'document')} · ${count(b.chunks, 'extrait')}${b.has_context ? ' · Note de contexte' : ''}</p>
+      ${b.site_url ? siteInfo(b, server.web_sites_enabled) : ''}
+      ${isAdmin() ? `<p class="path">Identifiant <code>${esc(b.id)}</code>${b.path && !b.site_url ? ' · ' + esc(b.path) : ''}</p>` : ''}${progress(b)}</div>
+      <button class="btn" data-action="ask">Interroger ${icon('arrow')}</button>
+    </div>
+    <div class="base-actions">
+      <button class="link" data-action="files">${icon('doc')}${b.site_url ? 'Pages' : 'Documents'}</button>
+      <button class="link" data-action="context">${icon('edit')}Contexte</button>
+      ${isAdmin() ? `${b.site_url ? '' : `<button class="link" data-action="upload">${icon('upload')}Importer</button>`}
+       <button class="link" data-action="rescan" ${indexBusy(b) || (b.site_url && !server.web_sites_enabled) ? 'disabled' : ''}>${icon('refresh')}Synchroniser</button>
+       <button class="bare danger" data-action="remove" aria-label="Retirer la base ${esc(b.name)}" title="Retirer cette base">${icon('trash')}</button>` : ''}
+    </div>
+  </article>`).join('');
+}
+$('#filter').oninput = renderCatalog;
+$('#list').onclick = handle(async e => {
+  const button = e.target.closest('button');
+  if (!button) return;
+  const base = bases.find(b => b.id === button.closest('.base').dataset.id);
+  if (!base) return;
+  switch (button.dataset.action) {
+    case 'ask':
+      if (generation) return toast('Arrêtez la génération en cours avant de changer de conversation.');
+      setScope([base.id]);
+      newConversation();
+      break;
+    case 'files': await documentsForBase(base); break;
+    case 'context': await contextEditor(base); break;
+    case 'upload': uploadDialog(base); break;
+    case 'remove': confirmRemove(base); break;
+    case 'rescan': {
+      button.disabled = true;
+      button.textContent = 'Synchronisation…';
+      try {
+        const result = await request(baseURL(base.id) + '/rescan', 'POST');
+        if (result.error) throw new Error(result.error);
+        if (result.status === 'pending') {
+          watchUntil = Date.now() + 30000;
+          toast('Actualisation du site en cours.');
+        } else toast(result.failed?.length ? `Échec de lecture pour ${count(result.failed.length, 'fichier')}.` : 'Synchronisation effectuée.');
+      } finally {
+        renderCatalog();
+        await loadBases();
       }
     }
-    phase = ''; finished = true;   // fin du flux : plus d'indicateur ni de jauge
-    closeStep();
-    recordStepTimes(samples);      // calibre les estimations sur cette machine
-    renderNow();
-    // on ne conserve que la réponse (le raisonnement <analyse> reste éphémère)
-    const { answer } = splitReasoning(full);
-    if(answer.trim()){
-      messages.push({role:'assistant', content:answer, sources, warnings, verdict, probes});
-      persistConversation();   // sauvegarde la conversation (persistante)
+  }
+});
+
+function createBase() {
+  let mode = 'files';
+  showDialog('Nouvelle base documentaire', `<form id="create-base">
+    <p class="lead">Toutes les personnes connectées disposant de l’accès à cette base pourront consulter ses documents.</p>
+    <label for="base-name">Nom de la base</label>
+    <input id="base-name" required autofocus maxlength="120" placeholder="Ex. Délibérations du conseil municipal">
+    <div class="source-tabs" role="group" aria-label="Source des documents">
+      <button type="button" data-mode="files" aria-pressed="true">${icon('upload')}Fichiers</button>
+      <button type="button" data-mode="folder" aria-pressed="false">${icon('folder')}Dossier serveur</button>
+      ${server.web_sites_enabled ? `<button type="button" data-mode="site" aria-pressed="false">${icon('globe')}Site internet</button>` : ''}
+    </div>
+    <p data-panel="files">Vous pourrez sélectionner plusieurs fichiers après la création de la base.</p>
+    <div data-panel="folder" hidden>
+      <label for="base-path">Chemin dans ${esc(server.root || '/documents')}</label>
+      <input id="base-path" maxlength="4096" placeholder="Ex. services/urbanisme" spellcheck="false">
+      <p class="caption">Indiquez un dossier existant. Ses modifications seront indexées automatiquement.</p>
+    </div>
+    <div data-panel="site" hidden>
+      <label for="site-url">Adresse publique du site ou de la rubrique</label>
+      <input id="site-url" type="url" maxlength="2048" placeholder="https://www.exemple.fr/" autocomplete="off" spellcheck="false" aria-describedby="site-hint">
+      <p class="caption" id="site-hint">Indiquez l’adresse HTTPS finale du site ou d’une rubrique, sans identifiant ni paramètres. Public AI indexe les pages HTML publiques accessibles et conserve les liens vers les formulaires détectés. La copie locale se synchronise chaque jour.</p>
+    </div>
+    <div class="actions"><button type="button" class="btn" data-close>Annuler</button>
+      <button type="submit" class="btn primary">Créer la base</button></div></form>`);
+  const choose = next => {
+    mode = next;
+    for (const button of all('#create-base [data-mode]')) button.setAttribute('aria-pressed', String(mode === button.dataset.mode));
+    for (const panel of all('#create-base [data-panel]')) {
+      panel.hidden = mode !== panel.dataset.panel;
+      const field = panel.querySelector('input');
+      if (field) {
+        field.disabled = panel.hidden;
+        field.required = !panel.hidden;
+      }
     }
-  } catch(err) {
-    phase = ''; finished = true;
-    if(stopped || err.name === 'AbortError'){
-      // Arrêt demandé : on garde ce qui a déjà été rédigé, sans le persister
-      // (une réponse non vérifiée ne doit pas entrer dans l'historique).
-      renderNow();
-      bubble.insertAdjacentHTML('beforeend',
-        '<div class="stopped">⏹ Génération interrompue. La réponse ci-dessus est un brouillon non vérifié.</div>');
+    $('#modal-error').hidden = true;
+  };
+  choose(mode);
+  for (const button of all('#create-base [data-mode]')) button.onclick = () => choose(button.dataset.mode);
+  $('#create-base').onsubmit = dialogAction(async () => {
+    const path = mode === 'folder' ? $('#base-path').value.trim() : '';
+    const site = mode === 'site' ? $('#site-url').value.trim() : '';
+    const name = $('#base-name').value.trim();
+    if (!name) throw new Error('Saisissez un nom de base.');
+    if (mode === 'folder' && !path) throw new Error('Indiquez le chemin du dossier.');
+    if (mode === 'site' && !site) throw new Error('Indiquez une adresse HTTPS.');
+    const base = await request('/affaires', 'POST', { name, ...(path ? {path} : {}), ...(site ? {site_url: site} : {}) });
+    $('#filter').value = '';
+    watchUntil = Date.now() + 30000;
+    setScope([base.id]);
+    modal.close();
+    await loadBases();
+    if (mode === 'files') uploadDialog(base);
+    else {
+      showView('catalog');
+      toast(site ? 'Base créée. Vous pourrez interroger les pages dès leur indexation.' : 'Base créée. L’indexation démarre en arrière-plan.');
+    }
+  });
+}
+$('#create').onclick = createBase;
+
+function confirmRemove(base) {
+  showDialog('Retirer la base', `<p>Retirer « ${esc(base.name)} » pour tous les utilisateurs&nbsp;? ${base.site_url ? 'La copie locale des pages sera supprimée.' : 'Les documents d’origine resteront sur le serveur.'} Les conversations liées seront conservées en base de données mais ne seront plus consultables.</p>
+    <div class="actions"><button class="btn" data-close>Annuler</button>
+    <button class="btn primary danger" id="remove">Retirer de l’index</button></div>`);
+  $('#remove').onclick = dialogAction(async () => {
+    await request(baseURL(base.id), 'DELETE');
+    modal.close();
+    await loadBases();
+    setScope(selected);
+    toast('Base retirée.');
+  });
+}
+
+async function documentsForBase(base, query = '') {
+  const { documents } = await request(baseURL(base.id) + '/documents');
+  showDialog(base.name, `
+    <p class="lead">${base.site_url ? count(documents.length, 'page') + ' dans la copie locale. Les liens ouvrent le site public.' : count(documents.length, 'document') + ' dans le dossier'}</p>
+    <input type="search" id="doc-filter" placeholder="Rechercher…" aria-label="${base.site_url ? 'Filtrer les pages' : 'Filtrer les documents'}" autofocus>
+    <div class="doc-list"></div>
+    <div class="actions"><button id="refresh-docs" class="btn">${icon('refresh')}Actualiser</button>
+    ${isAdmin() && !base.site_url ? `<button class="btn primary" id="import">${icon('upload')}Importer</button>` : ''}</div>`, true);
+  const field = $('#doc-filter');
+  const list = $('.doc-list');
+  field.value = query;
+  const filter = () => {
+    // Filtrer toute la copie, mais ne pas créer des milliers de liens d’un coup.
+    const term = field.value.trim();
+    const found = term ? documents.filter(doc => matches(doc.name + ' ' + (doc.url || ''), term)) : documents;
+    list.scrollTop = 0;
+    list.innerHTML = found.length ? '' : `<p class="lead">${base.site_url ? 'Aucune page trouvée.' : 'Aucun document trouvé.'}</p>`;
+    const more = document.createElement('button');
+    more.className = 'link';
+    let start = 0;
+    const append = () => {
+      more.remove();
+      const batch = found.slice(start, start + 100);
+      list.insertAdjacentHTML('beforeend', batch.map(doc => `<div>${doc.url ? externalLink(doc.url, doc.name) : docLink(base.id, doc.name)}
+        <span class="caption">${bytes(doc.size)} · ${doc.indexed ? 'Indexé' : 'Non indexé'}</span></div>`).join(''));
+      start += batch.length;
+      if (start < found.length) {
+        more.textContent = `Afficher la suite (${start} sur ${found.length})`;
+        list.append(more);
+      }
+    };
+    more.onclick = append;
+    append();
+  };
+  field.oninput = filter;
+  $('#refresh-docs').onclick = dialogAction(() => documentsForBase(base, field.value));
+  if ($('#import')) $('#import').onclick = () => uploadDialog(base);
+  filter();
+}
+
+function uploadDialog(base) {
+  const destinations = bases.filter(b => !b.site_url);
+  if (!destinations.length) return createBase();
+  const id = base?.id || [...selected][0];
+  const limit = server.max_upload_mb;
+  const accept = fileInput.accept;
+  showDialog('Importer des documents', `<form id="upload">
+    <label for="destination">Base de destination</label>
+    <select id="destination">${destinations.map(b => `<option value="${esc(b.id)}" ${b.id === id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select>
+    <label for="files" class="drop">
+      ${icon('upload')}<strong>Déposez vos fichiers ou cliquez pour les choisir</strong>
+      <span>PDF, DOCX, ODT, XLSX, CSV, TXT et MD${limit ? ` · ${Number(limit)} Mo maximum par fichier` : ''}</span>
+      <input id="files" type="file" accept="${accept}" multiple>
+    </label>
+    <div id="queue"></div>
+    <p class="caption">Chaque fichier sera visible par toutes les personnes connectées disposant de l’accès à cette base. Les fichiers existants sont conservés.</p>
+    <p role="status" id="upload-progress"></p>
+    <div class="actions"><button type="button" class="btn" data-close>Fermer</button>
+      <button type="submit" class="btn primary" disabled>Importer</button></div></form>`);
+  let files = [];
+  const submit = $('#upload [type=submit]');
+  const renderFiles = () => {
+    $('#queue').innerHTML = files.map(f => `<p>${esc(f.name)} · ${bytes(f.size)}</p>`).join('');
+    submit.disabled = !files.length;
+    submit.textContent = files.length ? `Importer (${files.length})` : 'Importer';
+  };
+  $('#files').onchange = e => { files = [...e.target.files]; renderFiles(); };
+  $('.drop').ondragover = e => { e.preventDefault(); $('.drop').classList.add('over'); };
+  $('.drop').ondragleave = () => $('.drop').classList.remove('over');
+  $('.drop').ondrop = e => {
+    e.preventDefault();
+    $('.drop').classList.remove('over');
+    if (locked) return;
+    $('#files').value = '';
+    files = [...e.dataTransfer.files];
+    renderFiles();
+  };
+  $('#upload').onsubmit = dialogAction(async () => {
+    const target = $('#destination').value;
+    const failed = [], errors = [];
+    let done = 0;
+    for (const [i, file] of files.entries()) {
+      $('#upload-progress').textContent = `Envoi ${i + 1}/${files.length} · ${file.name}`;
+      try {
+        if (limit && file.size > limit * 1024 ** 2) throw new Error('Fichier trop volumineux.');
+        if (!accept.split(',').some(ext => file.name.toLowerCase().endsWith(ext))) throw new Error('Format non accepté.');
+        const data = new FormData();
+        data.append('file', file);
+        await request(baseURL(target) + '/documents', 'POST', data);
+        done++;
+      } catch (error) {
+        failed.push(file);
+        errors.push(`${file.name} — ${error.message}`);
+      }
+    }
+    const summary = `${count(done, 'fichier')} reçu${done > 1 ? 's' : ''}.${done ? ' Indexation en arrière-plan.' : ''}`;
+    if (done) watchUntil = Date.now() + 30000;
+    if (done && !messages.length && !generation) setScope([target]);
+    if (failed.length) {
+      files = failed;
+      $('#files').value = '';
+      renderFiles();
+      $('#upload-progress').textContent = summary;
+      report(new Error(errors.join('\n')));
     } else {
-      bubble.className='bubble md';
-      bubble.innerHTML = renderMarkdown(`**Erreur de connexion** (le backend tourne-t-il ?). Détail : ${err.message}`);
+      modal.close();
+      toast(summary);
     }
-  } finally {
-    clearInterval(ticker);
-    busy=false; sendBtn.disabled=false; input.focus();
+    await loadBases();
+  });
+}
+
+async function contextEditor(base) {
+  const url = baseURL(base.id) + '/context';
+  const data = await request(url);
+  showDialog('Note de contexte', `<p class="lead">Cette note accompagne les questions sur la base « ${esc(base.name)} ».</p>
+    <textarea id="note" rows="12" maxlength="50000" aria-label="Note de contexte" placeholder="Aucune note pour cette base." ${isAdmin() ? '' : 'readonly'}>${esc(data.content)}</textarea>
+    ${isAdmin() ? `<div class="actions">
+      <button class="btn" id="regenerate">${icon('refresh')}Régénérer</button>
+      <button class="btn primary" id="save">Enregistrer</button></div>
+      <div id="replace" hidden><p>La régénération remplacera la note enregistrée et les modifications en cours.</p>
+      <div class="actions"><button class="btn" id="keep">Annuler</button><button class="btn primary danger" id="confirm">Remplacer la note</button></div></div>` : ''}`, true);
+  if (!isAdmin()) return;
+  $('#save').onclick = dialogAction(async () => {
+    await request(url, 'PUT', { content: $('#note').value });
+    modal.close();
+    toast('Note enregistrée.');
+    await loadBases();
+  });
+  $('#regenerate').onclick = () => { $('#replace').hidden = false; $('#keep').focus(); };
+  $('#keep').onclick = () => { $('#replace').hidden = true; };
+  $('#confirm').onclick = dialogAction(async () => {
+    $('#confirm').textContent = 'Génération…';
+    try {
+      $('#note').value = (await request(url + '/regenerate', 'POST')).content;
+      $('#replace').hidden = true;
+      $('#regenerate').textContent = 'Note régénérée';
+      await loadBases();
+    } finally { $('#confirm').textContent = 'Remplacer la note'; }
+  });
+}
+
+$('#lookup-form').onsubmit = handle(async () => {
+  const message = $('#query').value.trim();
+  if (!message) return $('#query').focus();
+  if (!selected.size) return chooseBases(() => $('#lookup-form').requestSubmit());
+  const ticket = ++lookupRequest;
+  $('#results').textContent = 'Recherche en cours…';
+  try {
+    const result = await request('/search', 'POST', { message, affaires: [...selected] });
+    if (ticket !== lookupRequest) return;
+    const mode = localSearchLabel(result.mode);
+    $('#results').innerHTML = `<p class="caption">${mode ? mode + ' · ' : ''}${count(result.sources.length, 'extrait')}</p>`
+      + (sourcesHtml(result.sources, bases) || '<p>Aucun extrait trouvé. Vérifiez les bases sélectionnées ou reformulez votre recherche.</p>');
+  } catch (error) {
+    if (ticket === lookupRequest) $('#results').textContent = error.message;
   }
 });
 
-input.addEventListener('input', () => { input.style.height='auto'; input.style.height=Math.min(input.scrollHeight,160)+'px'; });
-input.addEventListener('keydown', (e) => { if(e.key==='Enter' && !e.shiftKey){ e.preventDefault(); form.requestSubmit(); } });
-
-/* ---------- estimation de durée des étapes ----------
-   Une passe du modèle dure de quelques dizaines de secondes à plusieurs minutes
-   selon la machine et la taille du dossier : aucune valeur codée en dur ne peut
-   être juste. On mesure donc les durées réelles observées ICI et on les moyenne
-   (moyenne mobile exponentielle) dans localStorage. Les valeurs ci-dessous ne
-   servent que de point de départ, au premier lancement. */
-const STEP_SEED = { web:6, legalref:3, rag:2, draft:75, verify:60, revise:75, verify2:60 };
-const STEP_KEY = 'll.stepTimes.v1';
-function storedTimes(){
-  try { return JSON.parse(localStorage.getItem(STEP_KEY) || '{}'); } catch(_){ return {}; }
-}
-function stepTimes(){ return { ...STEP_SEED, ...storedTimes() }; }
-function recordStepTimes(samples){
-  const raw = storedTimes(); const out = { ...raw };
-  for(const [step, sec] of Object.entries(samples)){
-    if(sec <= 0.5) continue;
-    out[step] = raw[step] == null
-      // Première mesure réelle : elle REMPLACE la graine, qui n'est qu'un pari.
-      // La lisser reviendrait à traîner plusieurs tours une estimation fausse.
-      ? Math.round(sec * 10) / 10
-      // Ensuite seulement, moyenne mobile (α = 0.3) : on s'adapte à la machine
-      // sans qu'un tour atypique fasse tout basculer.
-      : Math.round((raw[step] * 0.7 + sec * 0.3) * 10) / 10;
-  }
-  try { localStorage.setItem(STEP_KEY, JSON.stringify(out)); } catch(_){}
+/* Le serveur associe chaque fil à son propriétaire et conserve son historique. */
+async function loadHistory() {
+  const ticket = ++historyRequest;
+  const data = await request('/conversations');
+  if (ticket !== historyRequest) return;
+  conversations = data.conversations;
+  renderHistory();
 }
 
-/* ---------- presets de synthèse multi-pièces ---------- */
-const PRESETS = {
-  chrono: "Établis la chronologie détaillée des faits de cette affaire, date par date, en citant la pièce (et la page) pour chaque événement.",
-  synthese: "Fais une synthèse structurée de l'affaire : parties, objet du litige, prétentions, moyens de droit et pièces principales. Cite tes sources.",
-  contradictions: "Compare les pièces du dossier et relève les contradictions ou incohérences entre elles (déclarations, dates, montants, versions des faits), en citant chaque source.",
-  parties: "Liste les parties en présence puis dresse l'inventaire des pièces du dossier avec, pour chacune, une phrase de description. Cite tes sources."
+function renderHistory() {
+  const items = conversations.filter(c => matches(c.title, $('#history-query').value));
+  $('#history').innerHTML = items.map(c => `<div class="history-item ${c.id === current ? 'active' : ''}" data-id="${esc(c.id)}">
+    <button class="open-conversation" title="${esc(c.title)}">${icon('chat')}<span>${esc(c.title)}</span></button>
+    <button class="bare" aria-label="Options de la conversation ${esc(c.title)}" title="Options">${icon('more')}</button>
+  </div>`).join('') || `<p>${conversations.length ? 'Aucune conversation trouvée.' : 'Vos conversations apparaîtront ici.'}</p>`;
+}
+
+$('#filter-history').onclick = () => {
+  const filter = $('#history-query');
+  filter.hidden = !filter.hidden;
+  $('#filter-history').setAttribute('aria-expanded', String(!filter.hidden));
+  filter.value = '';
+  if (!filter.hidden) filter.focus();
+  renderHistory();
 };
-document.getElementById('presets').addEventListener('click', (e) => {
-  const btn = e.target.closest('.preset'); if(!btn) return;
-  const t = PRESETS[btn.dataset.p]; if(!t) return;
-  input.value = t; input.style.height='auto'; input.style.height=Math.min(input.scrollHeight,160)+'px';
-  input.focus();
+$('#history-query').oninput = renderHistory;
+
+function resetThread() {
+  setAttachment(null);
+  setWebTerms('');
+  $('#thread').replaceChildren();
+  $('#workspace').classList.add('home');
+  $('#chat').hidden = true;
+  $('#welcome').hidden = $('#suggestions').hidden = false;
+  input.value = '';
+  input.rows = 2;
+  resizeInput();
+}
+
+function newConversation() {
+  if (generation) return toast('Arrêtez la génération en cours avant de changer de conversation.');
+  conversationRequest++;
+  current = null;
+  messages = [];
+  resetThread();
+  showView('workspace');
+  renderHistory();
+}
+
+$('#new').onclick = newConversation;
+$('#history').onclick = handle(async e => {
+  const button = e.target.closest('button');
+  if (!button) return;
+  if (generation) return toast('Arrêtez la génération en cours avant de changer de conversation.');
+  const id = button.closest('[data-id]').dataset.id;
+  const item = conversations.find(c => c.id === id);
+  if (!item) return;
+  if (!button.classList.contains('open-conversation')) return conversationOptions(item);
+  const ticket = ++conversationRequest;
+  const data = await request(conversationURL(id));
+  if (ticket !== conversationRequest || generation) return;
+  current = id;
+  messages = data.messages || [];
+  resetThread();
+  setScope(data.grounding || [], { opening: true });
+  setAttachment(messages.findLast(m => m.role === 'user')?.attachment || null);
+  showView('workspace');
+  messages.forEach(addMessage);
+  renderHistory();
+  scrollThread();
 });
 
-/* ---------- init ---------- */
-(async () => {
-  await loadAffaires();
-  await loadLegalrefBases();
-  await loadConversations();
-  renderSidebar();
-  renderConversations();
-  if(conversations.length) openConversation(conversations[0].id);  // reprend la plus récente
-})();
-// Les affaires bougent vite (indexation en cours, compteurs de chunks) : sondage
-// court. Le catalogue Légifrance, lui, ne sert qu'à détecter la présence du
-// service et ne change qu'à une réindexation — le sonder au même rythme faisait
-// tourner un GROUP BY sur plus d'un million de décisions toutes les 2,5 s.
+function conversationOptions(item) {
+  const url = conversationURL(item.id);
+  showDialog('Modifier la conversation', `<form id="rename">
+    <label for="title">Titre</label>
+    <input id="title" value="${esc(item.title)}" required maxlength="120" autofocus>
+    <div class="actions"><button type="button" class="link danger" id="delete">${icon('trash')}Supprimer</button>
+    <button type="submit" class="btn primary">Enregistrer</button></div></form>`);
+  $('#rename').onsubmit = dialogAction(async () => {
+    const title = $('#title').value.trim();
+    if (!title) throw new Error('Le titre est obligatoire.');
+    await request(url, 'PUT', { title });
+    modal.close();
+    await loadHistory();
+  });
+  $('#delete').onclick = () => {
+    showDialog('Supprimer la conversation', `<p>Supprimer définitivement « ${esc(item.title)} », ses messages et ses pièces jointes&nbsp;?</p>
+      <div class="actions"><button class="btn" data-close>Annuler</button>
+      <button class="btn danger primary" id="confirm">Supprimer</button></div>`);
+    $('#confirm').onclick = dialogAction(async () => {
+      await request(url, 'DELETE');
+      modal.close();
+      if (current === item.id) newConversation();
+      await loadHistory();
+    });
+  };
+}
+
+$('#export').onclick = () => {
+  const title = conversations.find(c => c.id === current)?.title || 'Conversation';
+  const lines = [`# ${title}`, session.organization, new Date().toLocaleDateString('fr-FR')];
+  for (const m of messages) {
+    if (m.role === 'user') {
+      lines.push('## Question', m.content);
+      if (m.attachment) lines.push('Pièce jointe · ' + pageLabel({ title: m.attachment.name }, 'markdown'));
+      continue;
+    }
+    const refs = pageReferences(m.sources);
+    lines.push('## Réponse', cite(m.content, refs, 'markdown'));
+    for (const item of m.warnings || []) lines.push(`> ${cite(item, refs, 'markdown')}`);
+    if (m.verdict?.verdict) {
+      const method = m.verdict.method === 'extractive' ? 'Contrôle des extraits' : 'Contrôle automatique';
+      lines.push(`${method} · ${m.verdict.verdict}`);
+    }
+    for (const source of m.sources || []) {
+      const label = source.kind === 'web' || source.kind === 'site'
+        ? pageLabel(pageReference(source), 'markdown') : pageLabel({ title: source.source }, 'markdown');
+      lines.push(`- ${label}${source.page ? ` · p. ${source.page}` : ''}`);
+    }
+  }
+  // Le lecteur Markdown utilisé pour ouvrir l’export peut interpréter le HTML.
+  const text = lines.join('\n\n').replace(/</g, '&lt;').replace(/!\[/g, '!\\[');
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'conversation-public-ai.md';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+
+function scrollThread() {
+  const chat = $('#chat');
+  chat.scrollTop = chat.scrollHeight;
+}
+
+function addMessage(message) {
+  $('#workspace').classList.remove('home');
+  $('#chat').hidden = false;
+  $('#welcome').hidden = $('#suggestions').hidden = true;
+  input.rows = 1;
+  const row = document.createElement('article');
+  if (message.role === 'user') {
+    row.className = 'user';
+    row.textContent = message.content;
+    if (message.attachment) {
+      const file = document.createElement('button');
+      file.className = 'attached-file';
+      file.innerHTML = icon('paperclip') + '<span>' + esc(message.attachment.name) + '</span>';
+      file.title = 'Réutiliser cette pièce dans la prochaine question';
+      file.disabled = !message.attachment.id;
+      file.onclick = () => {
+        if (generation) return toast('Attendez la fin de la réponse avant de changer de pièce.');
+        setAttachment(message.attachment);
+        input.focus();
+      };
+      row.append(file);
+    }
+    if (message.web_query) {
+      const note = document.createElement('div');
+      note.className = 'site-info';
+      note.textContent = webDestination(message.web_query, server.web_sites_enabled).label + ' · ' + message.web_query;
+      row.append(note);
+    }
+  } else {
+    row.className = 'assistant';
+    row.innerHTML = `<h2><img src="logo.svg" alt="" width="29" height="29">Public AI</h2><div class="response"></div>`;
+    if (message.content) renderAnswer(row, message);
+  }
+  $('#thread').append(row);
+  return row;
+}
+
+function renderAnswer(row, message) {
+  const response = row.querySelector('.response');
+  response.innerHTML = answerHtml(message, bases);
+  response.querySelector('.copy').onclick = async () => {
+    const text = cite(message.content, pageReferences(message.sources), 'text');
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('Réponse copiée.');
+    } catch {
+      // Une sélection du seul contenu rendu perdrait les URL des liens.
+      const manual = document.createElement('textarea');
+      manual.readOnly = true;
+      manual.rows = 4;
+      manual.setAttribute('aria-label', 'Réponse à copier');
+      manual.value = text;
+      manual.onblur = () => manual.remove();
+      response.append(manual);
+      manual.focus();
+      manual.select();
+      toast('Copiez le texte sélectionné avec Ctrl+C ou ⌘C.');
+    }
+  };
+}
+
+function resizeInput() {
+  input.style.height = '';
+  if (input.value) input.style.height = input.scrollHeight + 'px';
+  $('#summarize-attachment').hidden = !!input.value.trim();
+}
+
+const presets = {
+  summary: 'Résumez les points clés de ce dossier et les décisions à prendre. Citez les documents et les pages correspondantes.',
+  compare: 'Comparez les textes sur ce sujet. Présentez les différences et les éventuelles contradictions dans un tableau avec les sources.',
+  dates: 'Dressez la liste chronologique des échéances. Précisez pour chacune l’action attendue, le service concerné et le document source.'
+};
+$('#suggestions').onclick = e => {
+  const button = e.target.closest('button');
+  if (!button) return;
+  input.value = presets[button.dataset.preset];
+  resizeInput();
+  input.focus();
+};
+input.oninput = resizeInput;
+input.onkeydown = e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !mobile.matches) {
+    e.preventDefault();
+    if (!generation) questionForm.requestSubmit();
+  }
+};
+
+async function readEvents(response, receive) {
+  if (!response.body) throw new Error('Réponse vide du serveur.');
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      buffer += decoder.decode(value, { stream: !done });
+      const lines = buffer.split('\n');
+      buffer = lines.pop();
+      if (done) lines.push(buffer);
+      for (const line of lines) if (line.trim()) receive(JSON.parse(line));
+      if (done) return;
+    }
+  } finally { reader.releaseLock(); }
+}
+
+function pending(row, controller) {
+  const response = row.querySelector('.response');
+  response.innerHTML = `<div class="md"></div><div class="pending">
+    <span role="status" class="working">Préparation…</span><span class="time"></span>
+    <button class="btn">Arrêter</button></div>`;
+  const started = Date.now();
+  const timer = setInterval(() => {
+    const seconds = Math.floor((Date.now() - started) / 1000);
+    response.querySelector('.time').textContent = seconds < 60 ? `${seconds} s` :
+      `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+  }, 1000);
+  response.querySelector('button').onclick = () => controller.abort();
+  let frame;
+  return {
+    status(text) { response.querySelector('.working').textContent = text; },
+    update(message) {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        const chat = $('#chat');
+        const following = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 120;
+        response.querySelector('.md').innerHTML = draftHtml(message);
+        if (following) scrollThread();
+      });
+    },
+    close() { clearInterval(timer); cancelAnimationFrame(frame); }
+  };
+}
+
+function sendQuestion(payload, signal) {
+  if (attachment instanceof File) {
+    const form = new FormData();
+    form.append('file', attachment);
+    form.append('payload', JSON.stringify(payload));
+    return request('/chat/attachment', 'POST', form, signal);
+  }
+  if (attachment) payload.attachment_id = attachment.id;
+  return request('/chat', 'POST', payload, signal);
+}
+
+function lockQuestion(value) {
+  for (const control of questionForm.querySelectorAll('button, input')) control.disabled = value;
+}
+
+questionForm.onsubmit = handle(async () => {
+  const message = input.value.trim();
+  if (!message || generation) return;
+  if (!selected.size && !webTerms && !attachment) {
+    if (!bases.length) return toast('Joignez un document pour poser votre question.');
+    return chooseBases(() => questionForm.requestSubmit());
+  }
+  const web = webTerms ? { web_query: webTerms } : {};
+  setWebTerms('');
+  conversationRequest++;
+  const affaires = [...selected];
+  const controller = new AbortController();
+  generation = controller;
+  lockQuestion(true);
+  const user = { role: 'user', content: message, ...web };
+  if (attachment) user.attachment = { id: attachment.id, name: attachment.name, size: attachment.size };
+  const draft = { role: 'assistant', content: '', sources: [], warnings: [] };
+  const userRow = addMessage(user);
+  input.value = '';
+  resizeInput();
+  const row = addMessage(draft);
+  const pendingView = pending(row, controller);
+  if (attachment instanceof File) pendingView.status('Envoi et lecture du document…');
+  scrollThread();
+  try {
+    if (!current) {
+      const title = attachment ? `${attachment.name} · ${message}` : message;
+      const data = await request('/conversations', 'POST', {
+        title: Array.from(title).slice(0, 60).join(''), grounding: affaires
+      }, controller.signal);
+      controller.signal.throwIfAborted();
+      current = data.id;
+      conversations.unshift(data);
+      renderHistory();
+    }
+    const response = await sendQuestion({ message, affaires, conversation_id: current, ...web }, controller.signal);
+    let completed = false;
+    await readEvents(response, event => {
+      switch (event.type) {
+        case 'status': pendingView.status(event.text); break;
+        case 'attachment': user.attachment = event.attachment; break;
+        case 'sources':
+          draft.sources = event.sources || [];
+          if (draft.content) pendingView.update(draft);
+          break;
+        case 'retrieval': draft.probes = event.probes || []; break;
+        case 'warning': draft.warnings.push(event.text); break;
+        case 'token': draft.content += event.text; pendingView.update(draft); break;
+        case 'revised': draft.content = event.text; pendingView.update(draft); break;
+        case 'verdict': draft.verdict = event; break;
+        case 'error': throw new Error(event.text || 'Échec de la génération.');
+        case 'done': completed = true; break;
+      }
+    });
+    controller.signal.throwIfAborted();
+    if (!completed) throw new Error('La connexion a été interrompue avant la fin de la réponse.');
+    if (!draft.content.trim() && !draft.warnings.length) throw new Error('Le moteur n’a renvoyé aucune réponse.');
+    pendingView.close();
+    if (draft.content.trim()) {
+      if (user.attachment?.id) {
+        setAttachment(user.attachment);
+        userRow.querySelector('.attached-file').disabled = false;
+      }
+      messages.push(user, draft);
+      $('#export').hidden = lastView !== 'workspace';
+      renderAnswer(row, draft);
+    } else {
+      const refs = pageReferences(draft.sources);
+      row.querySelector('.response').innerHTML = draft.warnings.map(note => warning(note, refs)).join('');
+    }
+    loadHistory().catch(report);
+  } catch (error) {
+    pendingView.close();
+    const reason = controller.signal.aborted ? 'Génération arrêtée.' : error.message;
+    row.querySelector('.response').innerHTML = warning(reason + (draft.content ? ' Brouillon incomplet, non vérifié.' : ''))
+      + `<div class="md">${draftHtml(draft)}</div><button class="link">Reprendre la question</button>`;
+    row.querySelector('button').onclick = () => { input.value = message; resizeInput(); input.focus(); };
+  } finally {
+    generation = null;
+    lockQuestion(false);
+    if (!mobile.matches && !modal.open && lastView === 'workspace') input.focus({ preventScroll: true });
+    const chat = $('#chat');
+    if (chat.scrollHeight - chat.scrollTop - chat.clientHeight < 300) scrollThread();
+  }
+});
+
+boot();
+let polling = false;
 setInterval(async () => {
-  await loadAffaires(); renderSidebar();
-  // ne pas ré-afficher l'admin si un éditeur de contexte est ouvert (éviter d'écraser une saisie)
-  if(!document.getElementById('view-admin').hidden && openCtx === null) renderAdmin();
-}, 2500);
-setInterval(loadLegalrefBases, 15000);   // affiche/masque la section Légifrance
+  if (document.hidden || !session.authenticated || polling || !$('#loading').hidden) return;
+  // Suivre de près les imports et synchronisations. Espacer ensuite les requêtes
+  // pour limiter le trafic lorsque de nombreux agents gardent leur fenêtre ouverte.
+  const follow = Date.now() < watchUntil || bases.some(indexBusy);
+  if (!follow && Date.now() - lastBaseCheck < (lastView === 'catalog' ? 15000 : 60000)) return;
+  polling = true;
+  try { await loadBases(); } catch { /* Le contrôle de l’état du serveur signale les pannes. */ }
+  finally { polling = false; }
+}, 5000);
+setInterval(() => {
+  if (!document.hidden && session.authenticated) refreshStatus();
+}, 30000);

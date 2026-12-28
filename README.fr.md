@@ -1,674 +1,200 @@
-<a id="top"></a>
-
-# local-legal : recherche juridique et analyse de dossiers par IA, entièrement sur votre machine
-
-**IA open source à récupération augmentée pour cabinets d'avocats. Elle lit les pièces d'un dossier, répond en citant ses sources à la page près, et ne transmet rien à l'extérieur.**
-
-English: [README.md](README.md) · Projet compagnon : [local-legal-ref](https://github.com/ppgranger/local-legal-ref)
-
-![Tourne entièrement sur votre machine, sans aucun service cloud](https://img.shields.io/badge/100%25-local-2ea44f?style=for-the-badge)
-![Aucun cloud : les pièces ne sont jamais transmises à un tiers](https://img.shields.io/badge/cloud-aucun-1f2a44?style=for-the-badge)
-![Secret professionnel préservé par construction](https://img.shields.io/badge/secret%20professionnel-préservé-6b46c1?style=for-the-badge)
-
-![Distribué sous licence GNU Affero General Public License version 3](https://img.shields.io/badge/licence-AGPL--3.0-blue)
-![100 tests automatisés au vert](https://img.shields.io/badge/tests-100%20passing-brightgreen)
-![Python 3.12](https://img.shields.io/badge/python-3.12-3776ab)
-![Backend FastAPI asynchrone](https://img.shields.io/badge/FastAPI-async-009688)
-![PostgreSQL 16 avec l'extension vectorielle pgvector](https://img.shields.io/badge/PostgreSQL-16%20+%20pgvector-336791)
-![Ollama accéléré par le GPU Metal d'Apple](https://img.shields.io/badge/Ollama-GPU%20Metal-black)
-
----
-
-![L'interface de local-legal : une question juridique traitée à partir des pièces indexées, avec des sources cliquables et un vérificateur indépendant qui a signalé la réponse comme non étayée](docs/screenshots/conversation.png)
-
-*Une réponse fondée sur le dossier sélectionné, sourcée pièce par pièce, et
-auditée par un second modèle. Ici le vérificateur a refusé de la valider : les
-extraits retenus n'étayent pas la conclusion, et l'interface le signale plutôt
-que de présenter la réponse comme acquise.*
-
----
-
-## Présentation
-
-local-legal est un assistant à récupération augmentée destiné aux professionnels
-du droit. Un dossier est rattaché à un répertoire de pièces (PDF, Word, scans) ;
-les questions se posent en langage naturel ; les réponses reviennent avec chaque
-affirmation rattachée à sa source, et chaque citation ouvre la pièce d'origine à
-la page utile.
-
-Tous les composants sont locaux : le modèle de langage, les embeddings, la base
-vectorielle et l'historique des conversations. Aucune clé d'API, aucun compte,
-aucune télémétrie, et aucune requête sortante tant que la recherche internet
-n'est pas explicitement activée.
-
-Cette contrainte est la prémisse du projet, non sa limite. Les pièces d'un
-dossier sont couvertes par le secret professionnel, et les confier à un service
-hébergé, si bien sécurisé soit-il, transfère à un tiers la garde de documents
-couverts par ce secret. local-legal inverse le dispositif : le modèle vient aux
-pièces, les pièces ne bougent pas.
-
-> [!CAUTION]
-> ### À lire avant utilisation
->
-> **local-legal est une preuve de concept technique. Ce n'est pas un produit
-> juridique et cela ne constitue pas un conseil juridique.**
->
-> **Cet outil ne remplace pas le jugement d'un professionnel du droit
-> qualifié.** Ce qu'il produit est une synthèse générée par un modèle de langage,
-> susceptible d'être inexacte, incomplète, périmée ou fondée sur une source mal
-> interprétée. Une réponse fausse se présente sous la même forme mesurée et
-> correctement sourcée qu'une réponse juste, et rien dans la lecture de la sortie
-> ne permet de les distinguer de façon fiable. Chaque réponse doit être vérifiée
-> contre les sources qu'elle cite.
->
-> **Aucune responsabilité n'est acceptée en cas d'erreur**, qu'il s'agisse d'une
-> affirmation inexacte, d'une exception omise, d'une disposition abrogée, d'une
-> citation erronée, ou de tout acte ou abstention fondé sur l'une d'elles. Rien
-> ici ne crée de relation avocat-client avec l'auteur ni n'engage sa
-> responsabilité professionnelle.
->
-> **Pour toute question juridique, consultez un avocat.**
-
----
-
-## Sommaire
-
-[Fonctionnalités](#fonctionnalites) · [Indexation et recherche](#pipeline) ·
-[Recherche hybride](#recherche) · [Le modèle d'embedding](#embeddings) ·
-[La vérification](#verification) · [Architecture](#architecture) ·
-[Configuration matérielle](#materiel) · [Installation](#installation) ·
-[Corpus juridique français](#legifrance) · [Configuration](#configuration) ·
-[Développement](#developpement) · [FAQ](#faq) ·
-[Feuille de route](#roadmap) · [Licence](#licence)
-
----
-
-<a id="fonctionnalites"></a>
-
-## Fonctionnalités
-
-**Des réponses fondées sur les pièces du dossier.** Les questions ne reçoivent de
-réponse qu'à partir des éléments retenus pour les dossiers sélectionnés, chaque
-affirmation étant rattachée à sa source. Les citations ouvrent le PDF d'origine à
-la page utile : la vérification tient en un clic, elle ne relève pas de la
-confiance.
-
-**Vérification indépendante de chaque réponse.** Une fois rédigée, la réponse est
-relue par un modèle distinct face aux mêmes passages retenus, qui identifie les
-affirmations que les sources n'étayent pas. Les réponses signalées sont révisées
-avant d'être remises, et le verdict est affiché avec le résultat.
-
-**Indexation continue.** Rattacher un dossier à un répertoire en extrait, découpe,
-vectorise et indexe le contenu. Les PDF scannés passent par l'OCR. Un observateur
-de fichiers reprend les pièces ajoutées ou modifiées ensuite.
-
-**Périmètre explicite par dossier.** Rien n'est interrogé sans avoir été
-sélectionné. Il n'existe pas de mode implicite « chercher partout », qui dans un
-cabinet reviendrait à faire remonter le dossier d'un autre client.
-
-**Le droit français, également hébergé localement.** Un service compagnon
-optionnel, [local-legal-ref](https://github.com/ppgranger/local-legal-ref), sert
-le corpus juridique public (codes et décisions issus des données ouvertes de la
-DILA) via une API REST locale. Les dispositions reviennent avec leur date de
-vigueur, ce qui distingue l'article 1382 de son successeur, l'article 1240. Voir
-[Corpus juridique français](#legifrance).
-
-**Recherche internet optionnelle.** Désactivée par défaut. Lorsqu'elle est
-activée, seule la question est transmise, jamais le contenu des pièces, et
-l'interface le signale explicitement.
-
-![Le choix de la source juridique à interroger : le sélecteur ne liste que les codes et bases de jurisprudence dont l'index vectoriel est terminé](docs/screenshots/sources.png)
-
-*Les sources se sélectionnent délibérément. Le sélecteur Légifrance ne liste que
-les éléments entièrement indexés, de sorte qu'un index partiellement construit ne
-peut pas être interrogé par inadvertance.*
-
----
-
-<a id="pipeline"></a>
-
-## Indexation et recherche
-
-Chaque étape est locale, et chacune dégrade de façon prévisible si la suivante
-est indisponible.
-
-```mermaid
-flowchart LR
-    Q["Question"] --> E["Embedding<br/>bge-m3 · GPU Metal"]
-    E --> S["Recherche hybride<br/>pgvector HNSW + tsvector/GIN"]
-    S --> C["Contexte<br/>pièces + note de dossier<br/>+ Légifrance / web si activés"]
-    C --> G["Rédaction<br/>mistral-small3.2<br/>raisonnement + réponse sourcée"]
-    G --> V["Vérification<br/>passe adversariale indépendante"]
-    V -->|APPROVED| R["Réponse affichée<br/>+ verdict + sources cliquables"]
-    V -->|REVISE| W["Réécriture,<br/>puis nouvel audit"]
-    W --> V
-    V -->|REJECT| R
-```
-
-L'indexation intervient en amont, déclenchée par l'observateur de dossiers :
-
-1. **Extraction.** PDF (texte natif, ou OCR Tesseract pour les scans), `.docx`,
-   `.txt`, `.md`. Les offsets de page sont conservés afin que les citations
-   pointent la bonne page.
-2. **Découpage structuré.** Le texte est divisé aux frontières naturelles
-   (`Article`, `Considérant`, `Attendu que`, `Sur le … moyen`,
-   `PAR CES MOTIFS`). Un article court reste intact ; seuls les blocs trop longs
-   passent en fenêtre glissante.
-3. **Vectorisation.** Chaque chunk est encodé par `bge-m3` (1024 dimensions) via
-   Ollama, sur le GPU, en parallélisme borné.
-4. **Stockage.** PostgreSQL avec pgvector, derrière un index HNSW cosinus.
-
----
-
-<a id="recherche"></a>
-
-## Recherche hybride
-
-La recherche associe un canal vectoriel et un canal lexical, fusionnés par
-Reciprocal Rank Fusion.
-
-Le canal vectoriel retrouve les passages qui expriment la même idée avec d'autres
-mots. Le canal lexical (`tsvector`/GIN) retrouve ce qu'un embedding ne peut pas
-voir : numéros de requête, identifiants ECLI, numéros d'article, noms propres.
-Aucun des deux ne suffit seul, et leurs angles morts sont à peu près
-complémentaires.
-
-Une correspondance intégrale, c'est-à-dire un passage contenant tous les termes
-de la requête, passe devant la fusion. Cela corrige une faiblesse connue du RRF,
-qui dilue un passage remonté par un seul canal. C'est exactement la situation
-d'un identifiant exact, que le canal vectoriel ne peut pas voir par construction.
-
-### La question d'un praticien n'est pas une requête de moteur de recherche
-
-Le canal lexical du référentiel exigeait à l'origine que tous les termes de la
-question soient présents simultanément. La requête *« quelle est la durée maximum
-de la garde à vue en cas de terrorisme »* se réduisait à
-
-```
-'quel' & 'dur' & 'maximum' & 'gard' & 'vu' & 'cas' & 'terror'
-```
-
-et ne correspondait à aucune disposition du Code de procédure pénale. Les mots
-*quelle* et *cas* ne sont pas des mots vides en français : ils étaient donc exigés
-comme les autres. En conséquence, le canal lexical, qui est celui qui place la
-disposition applicable en tête, restait muet sur toute question formulée en
-langage ordinaire, ne laissant que le canal vectoriel, lequel répondait dans le
-bon domaine mais sur le mauvais point de droit.
-
-| Extraits reçus par le modèle | |
-|---|---|
-| **Avant** | 706-25-24 · 706-25-23 · D32-21 · 706-25-26 · D142-1, tous relatifs aux mesures de sûreté postérieures à la condamnation, aucun sur la question posée |
-| **Après** | 706-25-23 · R40-27 · **63** · 706-25-24 · **706-88**, les durées de droit commun et le régime applicable en matière de terrorisme |
-
-Les termes sont désormais combinés par OU, mais uniquement en repli lorsque la
-requête conjonctive ne rend rien. Appliqué systématiquement, le OU remplit le
-canal lexical de correspondances faibles qui pèsent, dans la fusion, autant qu'un
-résultat correct du canal vectoriel. Mesuré sur 15 questions dont la disposition
-applicable est connue, à la limite opérationnelle de cinq extraits, la cible
-apparaît dans **10 cas sur 15** avec le ET seul, **11 sur 15** avec le OU
-systématique, et **12 sur 15** avec le OU en repli. Appliqué systématiquement, le
-OU fait par ailleurs perdre l'article 63-1 sur le droit de se taire, que la
-requête conjonctive plaçait en tête.
-
-Aucune réécriture de la question n'est nécessaire. L'obstacle n'a jamais été la
-façon de la formuler.
-
----
-
-<a id="embeddings"></a>
-
-## Le modèle d'embedding
-
-Le canal vectoriel vaut ce que vaut son encodeur. Le choix a donc été mesuré,
-plutôt qu'hérité d'un classement générique : corpus identique de 1119 chunks,
-jeu identique de 30 questions de praticien réparties sur cinq arrêts, code de
-classement identique ; seul l'encodeur varie.
-
-| Modèle | Params | Dim | P@5 | P@10 | MRR | Écart pertinent / hors-sujet | Score max sur une question **sans réponse** |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| `multilingual-e5-base` | 278 M | 768 | 0,807 | 0,770 | 0,940 | 0,075 | 0,831 |
-| `multilingual-e5-large` | 560 M | 1024 | **0,867** | **0,807** | **0,950** | 0,076 | 0,819 |
-| **`BAAI/bge-m3`** | 567 M | 1024 | 0,853 | 0,790 | 0,946 | **0,262** | **0,445** |
-
-Sur la qualité du classement, `bge-m3` et `e5-large` sont équivalents. Un test de
-Wilcoxon apparié sur les 30 questions place e5-large en tête de 0,017 en P@10 à
-`p = 0,389`, ce qui n'est pas significatif, et les deux concordent sur 22
-questions sur 30. Une comparaison avec `e5-base` n'aurait pas été instructive :
-il est deux fois plus petit, et l'écart e5-large / e5-base est, lui, réel
-(`p = 0,022`).
-
-La différence décisive tient à l'échelle des scores. Confrontée à une question à
-laquelle le corpus ne peut pas répondre, comme la révision triennale d'un loyer
-commercial ou le barème des droits de succession, la famille E5 rend malgré tout
-0,82, la valeur d'une bonne correspondance. `bge-m3` rend 0,45. La marge entre
-« le dossier contient la réponse » et « le dossier ne contient rien » est de
-0,041 pour E5 contre 0,188 pour `bge-m3`, soit environ 4,6 fois plus large.
-
-Ce n'est pas une affaire de taille : `e5-large` présente la même échelle comprimée
-que `e5-base` (0,076 contre 0,075). C'est une caractéristique de la famille E5,
-dont l'entraînement contrastif comprime l'échelle indépendamment du nombre de
-paramètres. Un score qui ne sépare pas le pertinent du hors-sujet ne peut fonder
-aucun seuil, et dans un système dont le garde-fou doit pouvoir signaler qu'il n'a
-rien trouvé, c'est rédhibitoire.
-
-Deux conséquences pratiques en découlent :
-
-- **La quantification d'Ollama est sans coût.** Le `bge-m3` servi par Ollama
-  (GGUF F16) et `BAAI/bge-m3` en fp32 produisent des vecteurs identiques :
-  cosinus médian de 1,0000 (minimum 0,9998) chunk par chunk, et le même passage
-  en tête dans 30 cas sur 30. Changer de runtime n'exigerait aucune
-  réindexation.
-- **Aucun préfixe à gérer.** E5 attend `query: ` et `passage: ` de façon
-  asymétrique ; les intervertir ne lève aucune erreur et dégrade le rappel en
-  silence. `bge-m3` n'en attend aucun.
-
-**Limites de ce banc.** La vérité terrain est établie au niveau du document et non
-du passage : un chunk du bon arrêt n'est donc pas nécessairement pertinent, et les
-P@k sont optimistes, également pour les trois modèles. Le corpus était constitué
-de jurisprudence CEDH, non de codes ni d'actes réglementaires. Enfin, il mesure le
-canal vectoriel isolément : en production la fusion hybride modifie le résultat,
-et c'est elle qui rattrape les références exactes qu'aucun des trois modèles ne
-retrouve.
-
----
-
-<a id="verification"></a>
-
-## La vérification
-
-Citer ses sources ne garantit pas en soi qu'une source étaye l'affirmation qu'on
-lui attribue, et c'est le risque qui compte en matière juridique : une
-jurisprudence fabriquée, une disposition mal numérotée, une conclusion que la
-pièce ne soutient pas.
-
-Trois lignes de défense y répondent.
-
-```mermaid
-flowchart TB
-    A["Brouillon de réponse"] --> B{"Des pièces<br/>ont-elles été trouvées ?"}
-    B -->|non| WARN1["Alerte : réponse non fondée sur le dossier"]
-    B -->|oui| C{"La réponse<br/>cite-t-elle une source ?"}
-    C -->|non| WARN2["Alerte : affirmation possiblement non étayée"]
-    C -->|oui| D["Vérificateur<br/>« chaque affirmation est fausse<br/>tant qu'un extrait ne l'établit pas »"]
-    D --> E{"Verdict"}
-    E -->|APPROVED| OK["Réponse affichée"]
-    E -->|REVISE| FIX["Le réviseur réécrit,<br/>puis nouvel audit"]
-    FIX --> D
-    E -->|REJECT| SHOW["Réponse affichée<br/>+ défauts listés"]
-```
-
-1. **Garde-fou de grounding.** Si la recherche ne rend rien, ou si le modèle
-   répond sans citer de source, une alerte est levée immédiatement.
-2. **Vérificateur indépendant.** Un second appel modèle, doté d'un system prompt
-   adversarial (« chaque affirmation est fausse tant qu'un extrait ne l'établit
-   pas »), reçoit exactement le même contexte que le rédacteur et rend un verdict
-   JSON structuré (`APPROVED`, `REVISE` ou `REJECT`) énumérant les défauts et
-   leur gravité.
-3. **Boucle de révision.** Une réponse marquée `REVISE` est réécrite par un
-   réviseur strictement contraint aux pièces retenues, puis auditée à nouveau,
-   dans la limite de `VERIFY_MAX_REVISIONS` cycles.
-
-Le vérificateur est fail-safe : sur une erreur d'analyse ou une exception, il ne
-rend jamais `APPROVED` par défaut, mais signale que la vérification n'a pas pu
-aboutir.
-
-Chaque réponse coûte un à trois appels modèle supplémentaires. `VERIFY_ENABLED`
-désactive la passe lorsque le débit est préféré.
-
----
-
-<a id="architecture"></a>
-
-## Architecture
-
-```mermaid
-flowchart LR
-    subgraph HOST["macOS, natif (GPU Metal)"]
-        OLL["Ollama<br/>génération + embeddings"]
-        FILES["Dossiers d'affaires<br/>($HOME monté)"]
-    end
-    subgraph DOCKER["Docker Compose"]
-        BE["Backend FastAPI<br/>RAG · observateur · OCR<br/>+ frontend statique"]
-        DB[("PostgreSQL + pgvector<br/>index HNSW")]
-    end
-    UI["Interface web<br/>chat + administration"] <--> BE
-    BE <-->|host.docker.internal| OLL
-    BE <--> DB
-    BE -->|lit / surveille| FILES
-```
-
-Un seul runtime de modèles, et il est natif. Ollama est le seul composant qui
-requiert le GPU Metal, et il sert à la fois la génération et les embeddings : les
-modèles se gèrent, se mettent à jour et se surveillent donc en un seul endroit.
-
-| Composant | Emplacement | Rôle |
-|---|---|---|
-| **Ollama** | natif | LLM (`mistral-small3.2`) et embeddings (`bge-m3`) sur GPU, 10 à 20 fois le débit CPU. Atteint via `host.docker.internal`. |
-| **Backend FastAPI** | Docker | Sert le frontend, réalise l'indexation y compris l'OCR, surveille les répertoires. Image de 532 Mo, sans dépendance à torch. |
-| **PostgreSQL + pgvector** | Docker | Une base ACID unique pour tout l'état : vecteurs (HNSW), dossiers, index-state, conversations. |
-
-Trois décisions d'ingénierie assumées :
-
-- **La surveillance des répertoires procède par scrutation** dans le conteneur
-  (`WATCH_MODE=polling`, environ 15 secondes) plutôt que par événements. Cela
-  tient à ce que les événements de l'hôte ne remontaient pas au conteneur.
-  Remesuré, ils remontent bien sur les versions actuelles de Docker Desktop : la
-  scrutation est donc devenue un défaut prudent plutôt qu'une nécessité.
-- **Aucune étape de build côté frontend.** Une page statique servie par le
-  backend (`index.html`, `styles.css`, `render.js`, `app.js`). `marked` et
-  `DOMPurify` sont vendorés localement, de sorte que l'interface n'émet aucune
-  requête réseau et fonctionne hors ligne.
-- **La cohérence du modèle d'embedding est vérifiée.** Le couple (modèle,
-  dimension) est mémorisé en base. S'il change au démarrage, l'index est purgé et
-  reconstruit automatiquement, deux modèles ne partageant pas le même espace
-  vectoriel : les mélanger corromprait la recherche sans aucun symptôme visible.
-
----
-
-<a id="materiel"></a>
-
-## Configuration matérielle
-
-La contrainte déterminante est la mémoire. Le modèle de génération par défaut est
-un Mistral de 24 milliards de paramètres quantifié en Q4_K_M, occupant 15 Go qui
-doivent rester résidents pendant l'usage.
-
-| | Minimum | Recommandé |
-|---|---|---|
-| Machine | Mac Apple Silicon (M1 ou postérieur) | M1 Pro/Max ou postérieur |
-| Mémoire unifiée | 16 Go, avec un modèle plus petit | **32 Go** |
-| Disque libre | environ 35 Go | 50 Go ou plus |
-
-**Pourquoi Apple Silicon.** Ollama tourne nativement sur l'hôte afin d'atteindre
-le GPU Metal, que Docker Desktop n'expose pas au conteneur. Sur un Mac Intel le
-système reste fonctionnel, mais la génération retombe sur le CPU et devient
-sensiblement plus lente. Linux avec un GPU NVIDIA n'est pas pris en charge en
-l'état, même si rien dans la conception ne l'interdit.
-
-**Pourquoi 32 Go.** macOS plafonne la mémoire allouable au GPU à environ 75 % de
-la mémoire physique, soit près de 24 Go sur une machine de 32. Les 15 Go du modèle
-et son cache KV y tiennent avec de la marge. À 16 Go, le plafond tombe à environ
-12 Go et le modèle par défaut n'y entre pas : `CHAT_MODEL` doit alors pointer un
-modèle plus petit (`ministral-3:8b`, `mistral:7b`), au prix d'un raisonnement de
-moindre qualité.
-
-**Besoins en disque**, tels que mesurés :
-
-```
-mistral-small3.2  Q4_K_M      15 Go    génération + vérification
-bge-m3                       1,2 Go    embeddings
-image du backend             532 Mo    sans torch ; Ollama sert tous les modèles
-pgvector/pgvector:pg16       640 Mo
-données PostgreSQL                     croît avec le corpus
-```
-
-Le service Légifrance est distinct et sensiblement plus volumineux : sa base
-occupe **22 Go** sur la machine de référence, avec sept codes et un fonds de
-jurisprudence indexés. Il peut être omis lorsque seules les pièces du cabinet
-sont nécessaires.
-
----
-
-<a id="installation"></a>
-
-## Installation
-
-**Prérequis :** [Docker Desktop](https://www.docker.com/products/docker-desktop/)
-et [Ollama](https://ollama.com). Ollama doit tourner nativement, pas en
-conteneur.
-
-```bash
-brew install ollama
-brew services start ollama
-
-ollama pull mistral-small3.2      # génération et vérification
-ollama pull bge-m3                # embeddings
-
-git clone https://github.com/ppgranger/local-legal.git
-cd local-legal
-docker compose up -d --build      # backend + PostgreSQL/pgvector
-
-open http://localhost:8000
-```
-
-`install.command` exécute la même séquence depuis un double-clic, en vérifiant
-les prérequis au passage.
-
-L'OCR (Tesseract avec les données linguistiques françaises, et Poppler) est
-embarqué dans l'image du backend ; rien n'est requis côté hôte.
-
-**Premier démarrage.** La base est vide. Aucun corpus d'exemple ni dossier de
-démonstration n'est livré : le premier dossier est celui que vous créez en
-rattachant un répertoire.
-
----
-
-<a id="legifrance"></a>
-
-## Corpus juridique français
-
-[local-legal-ref](https://github.com/ppgranger/local-legal-ref) est un projet
-distinct qui ingère les publications en données ouvertes de la DILA et les expose
-via une API REST locale. local-legal communique avec lui en HTTP et n'accède
-jamais ni à sa base ni à ses modèles. Le corpus relève du droit public : aucun
-élément confidentiel n'est en jeu, mais il demeure local malgré tout.
-
-Deux décisions de conception méritent explication.
-
-**Seules les sources entièrement indexées sont proposées.** L'indexation
-vectorielle procède code par code et demande un temps considérable : le sélecteur
-ne liste un code qu'une fois son index terminé. Ce qui ne peut pas être
-correctement interrogé ne peut pas être sélectionné, ce qui autorise une recherche
-inconditionnellement hybride, sans mode à régler. Un code absent de la liste n'est
-pas défectueux : il n'est pas encore prêt. Sept codes sont aujourd'hui complets,
-dont le Code civil, le Code pénal, le Code de procédure pénale et le Code du
-travail.
-
-**Chaque recherche est bornée au droit en vigueur.** Sans cette borne, le corpus
-DILA rend également du droit adopté mais pas encore applicable. Mesuré sur la
-notification du droit de se taire en garde à vue, les trois premiers résultats
-provenaient de la recodification de novembre 2025 du Code de procédure pénale,
-applicable au 1er janvier 2029 : pertinents sur le fond, mais ce n'est pas le
-droit applicable. Avec la borne, l'article 63-1 revient en tête. Une abrogation à
-effet différé est délibérément conservée, une telle disposition demeurant en
-vigueur aujourd'hui. Une date précise peut également être fournie, afin
-d'établir l'état du droit à la date des faits.
-
----
-
-<a id="configuration"></a>
-
-## Configuration
-
-Toute la configuration est lue dans [`backend/config.py`](backend/config.py) et
-surchargeable via `.env` (voir [`.env.example`](.env.example)) ou
-`docker-compose.yml`.
-
-| Variable | Défaut | Rôle |
-|---|---|---|
-| `CHAT_MODEL` | `mistral-small3.2` | Génération et vérification |
-| `EMBED_MODEL` | `bge-m3` | Embeddings. En changer purge et reconstruit l'index vectoriel |
-| `EMBED_DIM` | `1024` | Doit correspondre au modèle |
-| `LOCAL_LEGAL_ROOT` | _(vide)_ | Restreint les répertoires indexables |
-| `VERIFY_ENABLED` | `true` | `false` échange la passe d'audit contre du débit |
-| `LEGALREF_URL` | `http://host.docker.internal:8001` | Le service Légifrance |
-| `LEGALREF_LIMIT` | `5` | Extraits ajoutés au contexte, par source |
-| `CORS_ORIGINS` | _(vide)_ | À laisser vide : le frontend est servi par le backend |
-
----
-
-<a id="developpement"></a>
-
-## Développement
-
-```bash
-cd backend
-python3.12 -m venv .venv && source .venv/bin/activate
-pip install -r requirements-dev.txt
-
-pytest                                  # 100 tests
-ruff check . && ruff format --check .
-```
-
-Le code du backend est monté dans le conteneur et uvicorn tourne avec `--reload` :
-éditer un `.py` redémarre le processus automatiquement, et éditer le frontend ne
-demande qu'un rafraîchissement du navigateur. Une reconstruction n'est nécessaire
-que pour `requirements.txt` ou le Dockerfile.
-
-Les tests d'intégration base sont ignorés lorsque PostgreSQL n'est pas joignable.
-Ceux qui exercent des chemins destructeurs, comme la suppression de la table
-`chunks`, s'exécutent dans une transaction toujours annulée : `pytest` ne peut pas
-endommager un index existant.
-
----
-
-<a id="faq"></a>
-
-## FAQ
-
-<details>
-<summary><b>Les pièces quittent-elles réellement jamais la machine ?</b></summary>
-
-<br/>
-
-Oui. Le modèle, les embeddings, la base vectorielle et l'historique sont tous
-locaux. La seule exception est la recherche internet, strictement optionnelle :
-lorsqu'elle est activée, seule la question est transmise à DuckDuckGo, jamais le
-contenu des pièces, et l'interface le signale.
-</details>
-
-<details>
-<summary><b>Le système fonctionne-t-il hors ligne ?</b></summary>
-
-<br/>
-
-Une fois installé, modèles Ollama téléchargés et images Docker construites,
-entièrement. Aucune requête réseau n'est émise en fonctionnement normal.
-</details>
-
-<details>
-<summary><b>L'outil peut-il fabriquer une jurisprudence ?</b></summary>
-
-<br/>
-
-Le risque n'est jamais nul avec un modèle de langage. local-legal y répond sur
-trois fronts : le system prompt n'autorise à répondre qu'à partir des extraits
-fournis, un garde-fou signale toute réponse non sourcée, et un vérificateur
-indépendant audite chaque réponse contre les pièces avant affichage
-([détails](#verification)). Le verdict est affiché, et la production demeure
-soumise à validation professionnelle.
-</details>
-
-<details>
-<summary><b>Est-ce un conseil juridique ?</b></summary>
-
-<br/>
-
-Non. C'est un outil d'analyse documentaire. Il produit une synthèse sourcée qu'un
-avocat doit vérifier et valider avant tout usage.
-</details>
-
-<details>
-<summary><b>Quelle configuration matérielle faut-il ?</b></summary>
-
-<br/>
-
-Un Mac Apple Silicon doté de 32 Go de mémoire unifiée pour le modèle 24B par
-défaut. Sur une machine plus modeste, `CHAT_MODEL` peut pointer `ministral-3:8b`
-ou `mistral:7b`. Voir [Configuration matérielle](#materiel).
-</details>
-
-<details>
-<summary><b>Les modèles sont-ils interchangeables ?</b></summary>
-
-<br/>
-
-Oui. `CHAT_MODEL` pour la génération et `EMBED_MODEL` pour les embeddings, parmi
-tout ce que sert Ollama. Changer le modèle d'embedding reconstruit l'index
-automatiquement.
-</details>
-
-<details>
-<summary><b>Quel est le coût d'exploitation ?</b></summary>
-
-<br/>
-
-Aucun au-delà du matériel : modèles à poids ouverts et aucune API payante. La
-licence est l'AGPL-3.0, voir [Licence](#licence).
-</details>
-
-<details>
-<summary><b>Et sur Windows ou Linux ?</b></summary>
-
-<br/>
-
-Le système vise macOS, où le GPU Metal impose qu'Ollama tourne nativement. Sur un
-serveur Linux, l'architecture Docker se transpose directement, avec Ollama sur
-GPU NVIDIA et une surveillance par inotify, mais cette configuration n'est pas
-testée ici.
-</details>
-
----
-
-<a id="roadmap"></a>
-
-## Feuille de route
-
-Il s'agit d'un prototype abouti plutôt que d'un produit multi-postes. Par ordre
-approximatif de proximité :
-
-- **Authentification.** Un fournisseur d'identité standard (OIDC/SSO) avant toute
-  exposition réseau.
-- **Traçabilité.** Journaliser quelle version du corpus et quelles sources ont
-  produit chaque réponse, horodatées. Nécessaire à la documentation du rôle de
-  l'IA qu'impose l'IA Act pour les usages à risque (échéance août 2026).
-- **Validation humaine explicite.** Un état « validé par un avocat » sur chaque
-  échange, avant export ou versement au dossier client.
-- **OCR renforcé.** Pré-traitement d'image (déskew, binarisation) pour les scans
-  de mauvaise qualité.
-- **Reranking, optionnel.** Un cross-encoder ordonnerait plus finement les
-  résultats des questions longues. Différé : cela réintroduirait torch (environ
-  4 Go) et un second runtime, et
-  [`bge-m3` sépare déjà nettement](#embeddings). À reconsidérer si des passages
-  mal classés apparaissent à l'usage.
-- **Exploitation multi-utilisateurs.** PostgreSQL gère déjà la concurrence ;
-  restent l'isolation des données par utilisateur et la mise à l'échelle de
-  l'inférence. Ollama sérialise les générations, ce qui suppose plusieurs
-  instances ou GPU, et un `OLLAMA_HOST` dédié à l'indexation.
-
-**Sauvegarde.** Tout l'état persistant réside dans une base unique : un `pg_dump`
-du volume `pg_data` suffit. Les PDF et Word sources restent la référence, et une
-base perdue se reconstruit par réindexation.
-
----
-
-<a id="licence"></a>
-
-## Licence
-
-**[GNU Affero General Public License v3.0](LICENSE).** Logiciel libre : il peut
-être utilisé à toutes fins, étudié, modifié et redistribué, y compris
-commercialement.
-
-La condition est la réciprocité. Une version modifiée qui est distribuée doit
-être publiée sous AGPL à son tour. La clause Affero étend cette obligation à
-l'usage en réseau : **une version modifiée exploitée comme service accessible à
-des tiers doit en mettre le source à la disposition de ces utilisateurs**, quand
-bien même aucune copie ne serait distribuée. C'est l'article 13, et c'est la
-raison de préférer l'AGPL à la GPL simple. Un outil dont l'argument central est
-d'être auditable ne devrait pas pouvoir être forké en produit hébergé fermé.
-
-Copyright (c) 2026 ppgranger. Ce programme est distribué sans aucune garantie ;
-voir les articles 15 et 16 de la [LICENSE](LICENSE).
-
----
-
-<sub>**Sujets :** assistant juridique IA · logiciel IA juridique · IA pour
-cabinets d'avocats · LLM privé · LLM local · IA souveraine · IA on-premise ·
-recherche juridique · RAG juridique · droit français · Légifrance ·
-jurisprudence · code civil · code pénal · analyse de pièces · legaltech ·
-secret professionnel · confidentialité client · RGPD · IA Act · OCR · Ollama ·
-Mistral · pgvector · PostgreSQL · FastAPI · macOS · Apple Silicon · logiciel
-libre · open source · AGPL</sub>
-
-<a href="#top">Revenir en haut</a>
+# Utiliser Public AI
+
+[Accueil du projet](README.md) · [Installer le serveur](docs/installation.md) · [Temps de réponse](docs/modeles.md#comprendre-le-temps-de-réponse) · [API](docs/api.md)
+
+Pour essayer Public AI, téléchargez le [règlement fictif de réservation des salles](examples/reservation_salles.md). Vous pouvez le joindre à votre conversation pour un essai individuel ou l’importer dans une base pour le partager avec votre service.
+
+| Votre besoin | Par où commencer |
+| --- | --- |
+| Analyser un fichier dans votre conversation | [Joindre un document](#joindre-un-document-à-une-conversation), même sans accès à une base |
+| Répondre à partir des documents du service | [Interroger une ou plusieurs bases](#interroger-une-base) |
+| Retrouver un passage sans attendre une réponse rédigée | [Rechercher un extrait](#retrouver-seulement-un-passage) |
+| Rendre des documents consultables par les agents autorisés | [Créer et alimenter une base](#créer-et-alimenter-une-base) avec une clé d’administration |
+| Consulter une source publique | [Interroger une copie locale](#ajouter-un-site-internet-comme-base-documentaire) ou [lancer une recherche ponctuelle](#ajouter-des-sources-publiques-à-une-réponse) |
+
+## Se connecter
+
+Ouvrez l’adresse communiquée par votre service informatique. Sur la machine qui héberge l’installation, l’adresse par défaut est [http://127.0.0.1:8000](http://127.0.0.1:8000). Saisissez votre **Clé d’accès** puis cliquez sur **Se connecter**. Votre rôle apparaît en bas du panneau latéral. Sur un petit écran, ouvrez d’abord le menu en haut à gauche.
+
+| Rôle | Actions disponibles |
+| --- | --- |
+| **Lecteur** | Consulter les bases autorisées, lire les documents et les notes, rechercher des passages, joindre un fichier à une question et gérer ses conversations. |
+| **Administrateur** | Disposer des mêmes fonctions qu’un lecteur, accéder à toutes les bases, en créer, les alimenter, les synchroniser, modifier leur contexte ou les retirer. |
+
+Lors de la première installation, les clés générales se trouvent dans le fichier privé `.env` sur le serveur. `LOCAL_LEGAL_ADMIN_TOKEN` donne les droits d’administration et `LOCAL_LEGAL_USER_TOKEN` donne la lecture de toutes les bases. Pour un usage partagé, demandez une [clé nominative](docs/installation.md#clés-nominatives) adaptée à vos missions.
+
+## Joindre un document à une conversation
+
+1. Ouvrez **Nouvelle conversation** ou reprenez un fil existant. Pour travailler sur la pièce seule, laissez **Web** désactivé et décochez les éventuelles bases sélectionnées avec le bouton de dossier sous la question. Pour la comparer à une procédure interne, cochez la base correspondante et cliquez sur **Appliquer**. **Changer les bases d’un fil existant ouvre une nouvelle conversation sans ses pièces.**
+2. Cliquez sur **Joindre** (le trombone sur mobile) ou déposez un seul fichier sur le champ de saisie. Pour essayer, utilisez [reservation_salles.md](examples/reservation_salles.md). Vérifiez son nom et la mention **Ce fil uniquement**. Le transfert commence à l’envoi de la question.
+3. Si le champ est vide, **Résumer** prépare une demande de synthèse que vous pouvez modifier. Sinon, saisissez directement votre question. Cliquez sur **Envoyer**.
+4. Après la réponse, la pièce reste sélectionnée. La croix la retire de la prochaine question. Cliquez à nouveau sur **Joindre** pour la remplacer ou sur son nom dans un message du même fil pour la réutiliser.
+
+Le serveur accepte les [mêmes formats que pour les imports](#formats-et-limites), jusqu’à 50 Mio par défaut et deux millions de caractères extraits. Un avertissement signale quand le modèle ne reçoit qu’une partie du document. Vous pouvez alors cibler une rubrique ou une page du PDF en demandant par exemple « Quelles échéances figurent à la page 12 ? ».
+
+Le serveur conserve le nom, la taille et le texte extrait dans la conversation. Gardez votre fichier original pour pouvoir le rouvrir. Retirer la pièce avec la croix laisse les échanges précédents dans l’historique. Pour repartir sans ces échanges, choisissez **Nouvelle conversation**. [Supprimer le fil](#retrouver-et-partager-une-réponse) efface aussi ses pièces.
+
+## Interroger une base
+
+1. Dans **Bases documentaires**, cliquez sur **Interroger** à côté de la base voulue. Cette action ouvre une nouvelle conversation avec cette seule base. Le bouton **Nouvelle conversation** du panneau latéral conserve, lui, la sélection en cours.
+2. Pour croiser plusieurs bases, cliquez sur le bouton de dossier sous la question, cochez les bases, puis choisissez **Appliquer**. Vous pouvez en sélectionner jusqu’à 100. Changer la sélection ouvre un nouveau fil et conserve la question en cours de saisie.
+3. Précisez le sujet, la période et le résultat attendu en 4 000 caractères maximum. Les boutons **Synthétiser un dossier**, **Comparer des textes** et **Identifier les échéances** insèrent une formulation que vous pouvez modifier avant l’envoi.
+4. Cliquez sur **Envoyer**. Quand la fenêtre dépasse 800 pixels de largeur, **Entrée** envoie aussi la question et **Maj + Entrée** insère une ligne. Jusqu’à 800 pixels inclus, **Entrée** insère une ligne.
+5. Le texte apparaît pendant la rédaction. Attendez la fin du contrôle avant de copier la réponse. **Arrêter** interrompt la demande et peut laisser un brouillon incomplet à l’écran. **Reprendre la question** remet le texte dans le champ de saisie. Vérifiez la pièce sélectionnée et ajoutez de nouveau la recherche Web si nécessaire avant de renvoyer.
+
+Pour une relance, rappelez le nom du dossier et les références utiles. Le serveur recherche les passages à partir de la nouvelle question. Le modèle reçoit aussi les échanges récents dans la limite de la place disponible.
+
+### Exemple avec un règlement municipal fictif
+
+Joignez [reservation_salles.md](examples/reservation_salles.md) ou sélectionnez la base où vous l’avez [importé](#créer-et-alimenter-une-base). Posez la question suivante, puis comparez les extraits au tableau.
+
+> Une association prévoit 65 participants assis. Quelle salle convient, quand déposer le dossier et quelles pièces joindre ?
+
+| Point à vérifier | Contenu du règlement | Rubrique |
+| --- | --- | --- |
+| Choix de la salle | Les Tilleuls accueillent 80 personnes assises. La salle du Parc en accueille 45. | Capacité des salles |
+| Délai et destinataire | L’association adresse son dossier au service Vie associative au moins 30 jours avant la manifestation. | Dépôt de la demande |
+| Pièces | Formulaire signé, attestation d’assurance en cours de validité et estimation du nombre de participants. | Dépôt de la demande |
+| Confirmation | La signature de la convention confirme la réservation. L’accusé de réception intervient sous cinq jours ouvrés. | Examen |
+
+Vérifiez aussi les conditions ajoutées par l’assistant. Le règlement prévoit un accusé de réception sous cinq jours ouvrés. Il ne dit pas que l’association doit attendre cet accusé pour signer la convention. Même si la réponse porte la mention **Contrôle automatique effectué**, écartez cette condition si elle apparaît.
+
+Essayez aussi « Quel est le montant de la caution ? ». Ce règlement ne donne aucun montant. Une réponse qui annonce une somme ne serait donc pas justifiée par cette pièce.
+
+### Lire les sources et le contrôle
+
+Dépliez les **extraits en référence** sous la réponse. Pour un fichier d’une base, cliquez sur son nom. Le navigateur tente d’ouvrir les PDF à la page indiquée et télécharge les autres formats. Pour une source marquée **Pièce jointe**, ouvrez votre copie du fichier. Vérifiez visuellement les dates, les montants et les tableaux provenant d’un scan.
+
+Les pages d’une base portent la mention **Copie locale**. Les recherches ponctuelles figurent dans **résultats Web**, avec la mention **Lecture directe du site** ou **DuckDuckGo · Extrait de recherche**. Le titre ouvre la page publique. Dans l’historique, les extraits restent ceux de la recherche initiale, même si la page ou le fichier a changé depuis.
+
+| Indication affichée | Ce qu’elle signifie |
+| --- | --- |
+| **Contrôle automatique effectué** | Le vérificateur a accepté la réponse au regard des extraits transmis. Il n’a pas relu l’intégralité du fonds. |
+| **après révision** | Une correction a remplacé le premier texte et le système a relancé le contrôle. |
+| **Réponse à vérifier** | Le contrôle n’a pas validé la réponse. Consultez les réserves et les sources avant de l’utiliser. |
+| **Extraits vérifiés dans la source** | Cette mention peut subsister dans l’historique d’une ancienne version. Les nouvelles réponses avec sources passent par le modèle. |
+
+Si la vérification est désactivée, aucune mention de contrôle n’apparaît. Une réponse approuvée peut rester incomplète. Pour une décision individuelle, faites valider les éléments par le service compétent.
+
+### Retrouver seulement un passage
+
+Dans **Rechercher un extrait**, sélectionnez les bases, saisissez quelques mots ou une question, puis cliquez sur **Rechercher**. Cette vue affiche jusqu’à 12 passages des bases sélectionnées. Elle permet de retrouver une référence comme `LILAS-742` dans les [pièces de recette](#recette-sur-mac). Les pièces jointes à un fil restent en dehors de cette recherche.
+
+Le bouton **Conversation** ramène à la rédaction. Les deux vues partagent la sélection de bases. Si vous la modifiez pendant la recherche, retrouvez votre ancien fil dans **Historique**.
+
+La **Recherche hybride locale** associe sens et mots-clés. Si le calcul du vecteur de la question échoue, la **Recherche locale par mots-clés** peut encore retrouver les passages déjà indexés. Dans ce cas, privilégiez les termes précis du document.
+
+## Créer et alimenter une base
+
+Avec un compte administrateur, ouvrez **Bases documentaires** → **Nouvelle base**. Donnez un nom explicite à la base, choisissez son origine, puis cliquez sur **Créer la base**.
+
+| Origine | À renseigner | Après la création |
+| --- | --- | --- |
+| **Fichiers** | Le nom de la base suffit. | La fenêtre d’import s’ouvre. Choisissez un ou plusieurs documents, vérifiez la destination et cliquez sur **Importer**. |
+| **Dossier serveur** | Le chemin existant sous `/documents`, par exemple `urbanisme`. Il est obligatoire. | Le serveur indexe les fichiers et surveille les changements. |
+| **Site internet** | L’adresse HTTPS publique finale du site ou d’une rubrique. Cette option dépend des réglages du serveur. | Le serveur parcourt les pages accessibles et affiche l’avancement. |
+
+Pour importer le règlement de démonstration, choisissez **Fichiers**, puis [reservation_salles.md](examples/reservation_salles.md). Pour ajouter ensuite des pièces, cliquez sur **Importer** dans la fiche de la base. Vérifiez la **Base de destination** avant l’envoi. Tous les agents autorisés à consulter cette base pourront télécharger les originaux.
+
+Le serveur traite chaque fichier séparément et refuse les doublons de nom. Si une partie de l’envoi échoue, seuls les fichiers refusés restent dans la liste d’import. Corrigez les erreurs indiquées avant de réessayer.
+
+Si l’installation associe `/srv/mairie/documents` à `/documents`, saisissez `urbanisme` pour ouvrir `/srv/mairie/documents/urbanisme`. Utilisez `.` pour consacrer toute la racine à une seule base. Deux bases ne peuvent pas partager un dossier ni être imbriquées.
+
+### Vérifier l’indexation
+
+L’accusé de réception confirme le transfert. Attendez la fin de l’indexation pour interroger le contenu.
+
+1. Dans **Documents**, filtrez par nom et cliquez sur **Actualiser** pour relire la liste. La mention **Indexé** indique que la version courante est disponible pour la recherche.
+2. Si un fichier reste **Non indexé**, vérifiez son [format et sa taille](#formats-et-limites) et la lisibilité du texte. Dans la fiche de la base, cliquez sur **Synchroniser** pour relancer le traitement des fichiers nouveaux, modifiés ou en échec.
+3. Contrôlez un passage connu dans **Rechercher un extrait**. Pour vérifier les droits, ouvrez une fenêtre de navigation privée avec une clé lecteur autorisée sur la base. **Nouvelle base** et **Importer** doivent être absents.
+
+### Formats et limites
+
+La taille maximale par défaut est de 50 Mio par fichier, affichée « 50 Mo » dans l’interface. L’administrateur peut la régler avec `MAX_UPLOAD_MB`. Pour les imports et les pièces jointes, le nom complet avec extension est limité à 240 octets en UTF-8. Évitez les noms commençant par `.` ou `~$`, les barres obliques et les deux-points. Le nom `local-legal.md` est réservé à la note de contexte.
+
+| Format | Contenu indexé |
+| --- | --- |
+| PDF | Texte par page. Le serveur tente une reconnaissance optique en français sur chaque page contenant moins de 40 caractères de texte après retrait des espaces de début et de fin. |
+| DOCX et ODT | Paragraphes et tableaux du corps des documents Word. Paragraphes et titres des documents ODT. |
+| XLSX | Valeurs enregistrées des feuilles visibles. Les formules ne sont pas recalculées. |
+| CSV, TXT et Markdown | Texte UTF-8 ou, à défaut, Windows-1252. |
+
+Pour les documents DOCX, ODT et XLSX, le contenu décompressé est limité à 128 Mio. Une feuille XLSX dont les dimensions déclarées dépassent deux millions de cellules est refusée.
+
+### Note de contexte et retrait
+
+Dans **Contexte**, indiquez le périmètre de la base et les sigles du service, puis cliquez sur **Enregistrer**. Placez les précisions essentielles au début de la note. Le serveur transmet au modèle au maximum 1 600 caractères par base, selon la place disponible. Les faits doivent être justifiés par les extraits.
+
+Pour créer une synthèse à partir d’un échantillon de passages indexés, choisissez **Régénérer** puis **Remplacer la note**. Cette action remplace immédiatement la note enregistrée dans `local-legal.md` ainsi que les modifications en cours. Relisez le résultat et enregistrez vos éventuelles corrections.
+
+Avant de retirer une base, exportez les conversations à conserver. **Retirer de l’index** laisse les fichiers d’origine sur le serveur et supprime la copie locale des pages dans le cas d’un site. Les conversations liées sont conservées en base de données mais deviennent inaccessibles, y compris dans l’historique de l’administrateur.
+
+## Ajouter un site internet comme base documentaire
+
+Pour consulter régulièrement les démarches de Châtillon, créez une base **Site internet** avec `https://www.ville-chatillon.fr/`. Utilisez l’adresse HTTPS finale, sans identifiant ni paramètres. Une adresse de rubrique permet de réduire le périmètre. Dans **Pages**, filtrez par titre ou par adresse et vérifiez les pages indexées.
+
+Vous pouvez interroger les premières pages pendant l’import. La mention **Copie partielle** indique que la première synchronisation complète n’a pas encore abouti. La fiche affiche ensuite la date de la dernière réussite. Si une mise à jour échoue, la copie précédente reste disponible. La synchronisation est prévue toutes les 24 heures. **Synchroniser** permet d’anticiper cette échéance quand aucune opération n’est en cours et que les imports sont autorisés.
+
+Choisissez **Interroger**, laissez **Web** désactivé et posez par exemple « Comment inscrire mon enfant en crèche ? ». Ouvrez la source citée et contrôlez les coordonnées, les dates et les pièces demandées. Les résultats dépendent du contenu du site et de la dernière [synchronisation réussie](docs/installation.md#indexer-un-site-internet-ou-une-rubrique).
+
+## Ajouter des sources publiques à une réponse
+
+Cliquez sur **Web**, saisissez une requête publique distincte de votre question (300 caractères maximum sur une seule ligne) et vérifiez la destination indiquée. Validez avec **Ajouter à cette question**. L’autorisation ne vaut que pour le prochain envoi. Vous pouvez retirer la recherche avant d’envoyer votre question.
+
+| Valeur du champ Web | Traitement |
+| --- | --- |
+| `site:www.ville-chatillon.fr` ou une adresse HTTPS seule | Le serveur consulte directement le site ou la rubrique et classe localement les extraits de 30 pages HTML au maximum. |
+| `inscription crèche site:ville-chatillon.fr` | DuckDuckGo reçoit le contenu du champ Web, filtre compris. L’application exploite les extraits de recherche. |
+
+N’inscrivez aucune donnée personnelle ou confidentielle dans le champ Web. La question principale, les documents et l’historique restent sur le serveur. En cas d’échec, l’application signale le problème et conserve les éventuels passages des bases locales. Elle ne bascule pas automatiquement vers une autre recherche publique.
+
+Pour écarter les bases sélectionnées, cochez **Web uniquement**. Si un fil leur était lié, un nouveau fil s’ouvre sans ses pièces. Si vous avez joint un fichier avant le premier envoi, l’option s’appelle **Web et pièce jointe** et conserve ce fichier. Pour revenir au fonds interne après l’envoi, sélectionnez à nouveau la base souhaitée.
+
+### Formulaires
+
+Pour une copie locale ou une lecture directe, le serveur ajoute un bouton si la réponse finale cite la source et si **un seul lien admissible** ressort de l’ensemble des pages citées. **Formulaire de réservation** ouvre le formulaire sur la page. **Formulaire de pré-inscription** ouvre le PDF identifié sur le même site. Le serveur ne soumet aucune demande. En l’absence de bouton, ouvrez la page citée et vérifiez la démarche à suivre.
+
+## Retrouver et partager une réponse
+
+Dans **Historique**, utilisez la loupe pour filtrer les conversations par titre. Dans le menu **Options** du fil, modifiez le titre puis cliquez sur **Enregistrer**, ou choisissez **Supprimer** et confirmez la suppression définitive des messages et pièces.
+
+| Action | Contenu obtenu |
+| --- | --- |
+| **Copier la réponse**, sous le texte | La réponse et les adresses des pages citées. Les avertissements et le verdict restent dans le fil. |
+| **Exporter la conversation en Markdown**, bouton de téléchargement en haut du fil | Le fichier `conversation-public-ai.md` contient les questions, les réponses, les références des sources, les avertissements et les verdicts disponibles. Les fichiers d’origine et la liste détaillée des extraits restent hors de l’export. |
+
+Relisez les données avant de les transmettre. Avec une clé nominative, l’historique reste associé au compte et à ses autorisations. Avec une clé générale, il dépend d’un cookie du navigateur. Exportez les fils à conserver avant de cliquer sur **Se déconnecter**, qui efface ce cookie. La session expire au bout de 12 heures au maximum ou après un redémarrage du serveur.
+
+## Recette sur Mac
+
+La commande [recette-mac.command](recette-mac.command) teste l’installation avec de vraies générations locales sur des pièces fictives. Prévoyez Docker Desktop, Python et Ollama, le dossier documentaire par défaut `data/corpus`, les clés générales d’administration et de lecture et la vérification activée. Le dossier `recette-salles` doit pouvoir être associé à une base distincte.
+
+- À la première installation, le lanceur crée le projet Docker `local-legal-recette` en accès local. Il réutilise `mistral-small3.2:latest` s’il le détecte sur le Mac. Sinon, il choisit le modèle automatiquement.
+- Avec un fichier `.env` existant, le script vérifie l’instance puis tente de la démarrer si nécessaire. Pour tester une modification du code, lancez d’abord [actualiser-mac.command](actualiser-mac.command) et attendez la fin de la reconstruction.
+
+Depuis le dossier du projet, exécutez `./recette-mac.command` ou ouvrez le fichier dans le Finder. Le test crée ou réutilise la base « Recette · Réservation des salles » et conserve les trois documents. Les quatre questions sont envoyées séparément, sans historique. Voici les contrôles attendus.
+
+| Question envoyée | Éléments attendus | Source |
+| --- | --- | --- |
+| Pour 65 places assises, quelle salle convient et combien de jours à l’avance faut-il déposer la demande ? Citez le fichier. | Tilleuls, au moins 30 jours à l’avance | [reservation_salles.md](examples/reservation_salles.md) |
+| Combien de micros sont disponibles dans la salle des Tilleuls ? Citez le fichier. | Trois micros | [equipement.csv](examples/recette-salles/equipement.csv) |
+| Quelle référence donner au retrait des clés des Tilleuls ? Citez la page du PDF. | LILAS-742 | [cles.pdf](examples/recette-salles/cles.pdf), page 1 |
+| Quand doit-on rendre les clés après la manifestation ? Citez la page du PDF. | Le premier jour ouvré suivant la manifestation, avant 10 heures | [cles.pdf](examples/recette-salles/cles.pdf), page 2 |
+
+Le script vérifie l’indexation, la recherche hybride, les réponses, les citations et les verdicts. Il conserve un journal privé dans `test-results/`. Les questions du test ne figurent pas dans l’historique. Pour contrôler le scan à la main, connectez-vous comme **Lecteur**, interrogez la base de recette avec la dernière question, dépliez les extraits et ouvrez la page 2 du PDF.
+
+## Résoudre un problème
+
+Pour résoudre une indisponibilité, commencez par **État du serveur**. Vérifiez les lignes **Base de données**, **Moteur Ollama**, **Réponses** et **Indexation**. Le libellé **Disponible** confirme la présence du service ou du modèle. La recette vérifie qu’il répond effectivement à vos questions.
+
+| Problème | Première vérification |
+| --- | --- |
+| Je ne vois pas **Importer**. | L’import concerne les bases de fichiers et les dossiers serveur. Avec une clé lecteur, utilisez **Joindre** pour analyser le fichier dans votre conversation. |
+| **Web** ou **Site internet** est absent. | Dans **État du serveur**, contrôlez séparément **Recherche Web sur demande** et **Lecture et import de sites publics**. Une copie déjà indexée reste consultable si sa synchronisation est désactivée. |
+| Un fichier reçu reste **Non indexé**. | Suivez les étapes pour [vérifier l’indexation](#vérifier-lindexation). |
+| Un fichier est refusé. | Vérifiez son [format et sa taille](#formats-et-limites). Essayez un nom court, sans deux-points. Pour une base, vérifiez aussi si un fichier du même nom existe déjà. |
+| Un passage manque dans la réponse. | Pour une base, ouvrez **Documents** et vérifiez l’indexation, puis essayez **Rechercher un extrait** avec une expression précise. Pour une pièce jointe, vérifiez si un avertissement signale une lecture partielle. |
+| Les premiers mots apparaissent puis la réponse change. | Le contrôle peut entraîner une révision. Attendez la fin de la vérification avant de copier le texte. |
+| Je ne retrouve plus une conversation. | Vérifiez le compte utilisé et vos droits actuels sur toutes les bases du fil. Avec une clé générale, la déconnexion fait perdre l’accès à l’historique du navigateur. |
+
+[Administrer le serveur](docs/installation.md#4-exploiter-le-serveur) · [Comprendre les délais](docs/modeles.md#comprendre-le-temps-de-réponse) · [Configurer les modèles](docs/modeles.md) · [Lancer les tests](docs/developpement.md)

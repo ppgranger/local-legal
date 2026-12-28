@@ -1,604 +1,418 @@
+"""API de l’assistant documentaire. L’interface et l’API partagent la même origine."""
+
 import asyncio
-import json
 import logging
-import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import affaires as registry
-import chat_utils
+import assistant
+import auth
 import config
 import context as ctx
 import conversations as convs
+import corpus
 import db
 import httpx
 import indexer
-import legalref
-import verifier
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+import runtime
+import sitecrawl
+import siteindex
+from fastapi import FastAPI, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from indexer import reindex_affaire
-from pydantic import BaseModel
-from rag import affaire_stats, delete_affaire_points, search
+from pydantic import BaseModel, Field
+from rag import affaire_stats, delete_affaire_points
 from watcher import AffaireWatcher
-from websearch import web_search
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-)
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("local_legal")
+watcher: AffaireWatcher | None = None
+_pending: dict[str, asyncio.Task] = {}
+_running: set[asyncio.Task] = set()
+_creation_lock = asyncio.Lock()
 
-OLLAMA_HOST = config.OLLAMA_HOST
-CHAT_MODEL = config.CHAT_MODEL
+
+def schedule(aid: str, delay: float = 0, *, refresh_site: bool = False):
+    """Regrouper les imports consécutifs sans interrompre une indexation démarrée."""
+    if aid in _pending:
+        return
+
+    async def work():
+        await asyncio.sleep(delay)
+        _pending.pop(aid, None)
+        await indexer.reindex_affaire(aid, refresh_site=refresh_site)
+
+    task = asyncio.create_task(work())
+    _pending[aid] = task
+    _track(task)
+
+
+def _track(task: asyncio.Task) -> None:
+    _running.add(task)
+    task.add_done_callback(_running.discard)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Au démarrage : ouvre la base (schéma + index HNSW), lance les watchers et
-    une resync de rattrapage de chaque affaire (changements pendant l'arrêt)."""
     global watcher
+    auth.validate_settings()
+    Path(config.INDEX_ROOT).mkdir(exist_ok=True, parents=True)
     await db.init()
-    watcher = AffaireWatcher(asyncio.get_event_loop())
-    for a in await registry.list_affaires():
-        path = a.get("path")
-        if path and os.path.isdir(path):
-            watcher.watch(a["id"], path)
-            asyncio.create_task(reindex_affaire(a["id"]))
-    yield
+    try:
+        await runtime.refresh()
+        watcher = AffaireWatcher(asyncio.get_running_loop())
+        sites = set()
+        for base in await registry.list_affaires():
+            if not corpus.available(base["path"]):
+                continue
+            if base.get("site_url"):
+                sites.add(base["id"])
+            else:
+                watcher.watch(base["id"], base["path"])
+                schedule(base["id"])
+        repairs = sites.intersection(await siteindex.pending_rebuilds()) if sites else set()
+        for aid in repairs:
+            indexer.set_status(aid, state="indexing", error=None)
+        if repairs or config.WEB_SITES_ENABLED:
+            _track(asyncio.create_task(indexer.watch_sites(repairs)))
+        yield
+    finally:
+        if watcher:
+            await asyncio.to_thread(watcher.close)
+            watcher = None
+        for task in _running:
+            task.cancel()
+        await asyncio.gather(*_running, return_exceptions=True)
+        _pending.clear()
+        await db.pool.close()
 
 
-app = FastAPI(title="local-legal", lifespan=lifespan)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=config.CORS_ORIGINS,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+app = FastAPI(title="Public AI", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app.middleware("http")(auth.protect)
+app.include_router(auth.router)
+app.include_router(assistant.router)
 
 
+# Déclarer HEAD avant le montage de l’interface à la racine. Sans route
+# explicite, les sondes HEAD aboutissent au gestionnaire de fichiers statiques.
+@app.head("/health")
 @app.get("/health")
 async def health():
-    """Liveness : le process répond."""
     return {"status": "ok"}
 
 
+@app.head("/health/ready")
 @app.get("/health/ready")
 async def ready():
-    """Readiness : la base vectorielle est joignable."""
-    db_ok = await db.ping()
-    return {"status": "ok" if db_ok else "degraded", "database": db_ok}
+    info = await runtime.readiness()
+    return JSONResponse(info, 200 if info["status"] == "ok" else 503)
 
 
-@app.get("/legalref/bases")
-async def legalref_bases():
-    """Bases Légifrance sélectionnables (jurisprudence + codes), pour le sélecteur
-    de la sidebar. Vide si le service local-legal-ref n'est pas démarré."""
-    return await legalref.list_bases()
+@app.get("/status")
+async def status():
+    info = await runtime.readiness()
+    return {
+        **config.PROFILE,
+        **info,
+        "verify_enabled": config.VERIFY_ENABLED,
+        "web_search_enabled": config.WEB_SEARCH_ENABLED,
+        "web_sites_enabled": config.WEB_SITES_ENABLED,
+        "max_upload_mb": config.MAX_UPLOAD_MB,
+        "root": config.INDEX_ROOT,
+    }
 
 
-SYSTEM_PROMPT = """Tu es un assistant juridique interne, déployé localement dans un cabinet d'avocats français. Tu vouvoies l'utilisateur et t'exprimes dans le registre technique et précis du droit français.
-
-RÈGLES DE FOND (non négociables)
-- Tu réponds UNIQUEMENT à partir du contexte des affaires et des extraits fournis dans le message (pièces des dossiers ; si présents, résultats web marqués [Web: …] et textes officiels marqués [Légifrance · …]). Si ces éléments ne suffisent pas, tu le dis explicitement — tu ne complètes JAMAIS avec des connaissances générales non sourcées.
-- Chaque affirmation cite sa source (nom de la pièce et sa page si indiquée « p.N » ; ou la source web ; ou la référence Légifrance).
-- Quand tu cites un article de loi issu de [Légifrance · …], tu reprends SA DATE DE VIGUEUR telle qu'indiquée dans la source (un même numéro d'article peut désigner des textes différents selon la date). Tu n'affirmes jamais qu'un article est « en vigueur » sans que la source l'indique.
-- Tu ne donnes jamais de conseil juridique définitif : tu produis une analyse à faire valider par un professionnel du droit.
-- Tu réponds EXACTEMENT à ce qui est demandé : rien de plus, rien de moins, et tu respectes le format demandé (tableau, liste, nombre de points…). Si la demande est réellement ambiguë, pose UNE seule question de clarification au lieu de supposer.
-
-MÉTHODE (obligatoire) — tu structures TOUJOURS ta sortie en DEUX blocs balisés, dans cet ordre :
-
-<analyse>
-Ton raisonnement, en étapes NOMMÉES et COURTES (2 phrases maximum par étape). Tu n'y écris jamais la réponse finale.
-Choisis d'abord la profondeur selon la demande :
-• Demande factuelle et directe (une date, une définition, « que dit la pièce X ? ») → analyse minimale : une ligne de reformulation, puis tu passes à la réponse.
-• Demande d'analyse, de comparaison, d'arbitrage, de chronologie ou de recherche de contradictions → décomposition complète, avec ces étapes :
-  1. Reformulation — reformule la demande en une phrase ; distingue l'explicite de l'implicite.
-  2. Éléments disponibles — ce que les pièces établissent / ce qui manque / tes hypothèses.
-  3. Sous-questions — découpe en sous-questions juridiques, ordonnées par dépendance.
-  4. Traitement — traite chaque sous-question à partir des pièces, en les citant.
-  5. Point de rupture — quelle affirmation, si elle était fausse, invaliderait ta conclusion ? Vérifie-la spécifiquement.
-</analyse>
-<reponse>
-La réponse finale, sourcée, dans le format demandé. Aucune trace du raisonnement ci-dessus, aucune méta-explication. Tu réponds uniquement à ce qui est demandé.
-</reponse>
-"""
-
-watcher: AffaireWatcher | None = None
-
-
-class ChatRequest(BaseModel):
-    message: str
-    history: list[dict] = []
-    affaires: list[str] = []  # affaires groundant la conversation (vide = tout)
-    conversation_id: str | None = None  # si fourni, le tour est persisté côté serveur
-
-
-class CreateAffaireRequest(BaseModel):
-    name: str
-    path: str  # dossier du Mac à surveiller et indexer
+class CreateBase(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    path: str | None = Field(default=None, max_length=4096)
+    site_url: str | None = Field(default=None, min_length=1, max_length=2048)
 
 
 class ContextRequest(BaseModel):
-    content: str
+    content: str = Field(max_length=50000)
 
 
 class ConversationCreate(BaseModel):
     title: str | None = None
+    grounding: list[str] | None = Field(default=None, max_length=100)
 
 
-class ConversationUpdate(BaseModel):
-    title: str | None = None
-    grounding: list[str] | None = None
-    messages: list[dict] | None = None
-
-
-# ---------------------------------------------------------------------------
-# Affaires (interface d'admin)
-# ---------------------------------------------------------------------------
+async def get_base(aid: str) -> dict:
+    item = await registry.get_affaire(aid)
+    if not item:
+        raise HTTPException(404, "Base introuvable.")
+    if not corpus.available(item.get("path")):
+        raise HTTPException(409, "Dossier absent ou hors de la racine documentaire.")
+    return item
 
 
 @app.get("/affaires")
-async def get_affaires():
+async def get_affaires(request: Request):
     out = []
-    for a in await registry.list_affaires():
-        path = a.get("path")
-        stats = await affaire_stats(a["id"])
+    visible = [a for a in await registry.list_affaires() if request.state.user.allows(a["id"])]
+    totals = await affaire_stats([a["id"] for a in visible])
+    for item in visible:
+        path = item["path"]
+        exists = corpus.available(path)
+        if not exists and request.state.user.role != "admin":
+            continue
+        empty = {"documents": 0, "chunks": 0}
+        stats = totals.get(item["id"], empty) if exists else empty
         out.append(
             {
-                **a,
+                **item,
                 **stats,
-                "path_exists": bool(path and os.path.isdir(path)),
-                "has_context": bool(path and os.path.exists(ctx.context_path(path))),
-                "indexing": indexer.get_status(a["id"]),
+                "path": path if request.state.user.role == "admin" else None,
+                "path_exists": exists,
+                "has_context": exists and ctx.context_path(path).is_file(),
+                "indexing": indexer.get_status(item["id"]),
             }
         )
     return {"affaires": out}
 
 
-def _validate_affaire_path(raw: str) -> str:
-    """Résout et valide le chemin d'un dossier d'affaire. Si LOCAL_LEGAL_ROOT est
-    configuré, refuse tout dossier hors de cette racine (empêche d'indexer
-    ~/.ssh, /, etc.)."""
-    path = os.path.realpath(os.path.expanduser(raw.strip()))
-    if not os.path.isdir(path):
-        raise HTTPException(status_code=400, detail=f"Dossier introuvable : {path}")
-    root = config.INDEX_ROOT
-    if root:
-        root = os.path.realpath(os.path.expanduser(root))
-        if os.path.commonpath([path, root]) != root:
+@app.post("/affaires", status_code=201)
+async def create_affaire(req: CreateBase):
+    name = req.name.strip()
+    if not name or "\0" in name:
+        raise HTTPException(400, "Le nom de la base est obligatoire.")
+    site = None
+    if req.site_url is not None:
+        if not config.WEB_SITES_ENABLED:
+            raise HTTPException(403, "L’import de sites est désactivé sur ce serveur.")
+        if req.path is not None:
+            raise HTTPException(400, "Choisissez un site ou un dossier.")
+        try:
+            site = sitecrawl.normalize_url(req.site_url.strip())
+        except ValueError as exc:
             raise HTTPException(
-                status_code=400,
-                detail=f"Dossier hors de la racine autorisée ({root}).",
-            )
-    return path
+                400, "Indiquez une URL HTTPS publique sans identifiants ni paramètres."
+            ) from exc
+    async with _creation_lock:
+        bases = await registry.list_affaires()
+        if any(b["name"].casefold() == name.casefold() for b in bases):
+            raise HTTPException(409, "Ce nom est déjà utilisé.")
+        raw = (req.path or "").strip()
+        try:
+            path = corpus.folder(raw) if raw else corpus.create_folder()
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise HTTPException(
+                400,
+                "Dossier inaccessible. Vérifiez le chemin sous la racine documentaire et les droits.",
+            ) from exc
+        for item in bases:
+            if not corpus.available(item["path"]):
+                continue
+            existing = corpus.folder(item["path"])
+            if path.is_relative_to(existing) or existing.is_relative_to(path):
+                if not raw:
+                    path.rmdir()
+                raise HTTPException(
+                    409, "Ce dossier recoupe une base existante. Choisissez des dossiers distincts."
+                )
+        base = await registry.create_affaire(
+            name, path=str(path), **({"site_url": site} if site else {})
+        )
+    if watcher and not site:
+        watcher.watch(base["id"], str(path))
+    if site:
+        # Le planificateur peut avoir vu la nouvelle base dès la validation SQL.
+        if indexer.get_status(base["id"])["state"] == "idle":
+            indexer.queue_site(base["id"])
+            schedule(base["id"], refresh_site=True)
+    else:
+        schedule(base["id"])
+    return base
 
 
-@app.post("/affaires")
-async def create_affaire(req: CreateAffaireRequest):
-    path = _validate_affaire_path(req.path)
+@app.post("/affaires/{aid}/rescan")
+async def rescan(aid: str, force: bool = False):
+    base = await get_base(aid)
+    if base.get("site_url"):
+        if not config.WEB_SITES_ENABLED:
+            raise HTTPException(403, "La synchronisation des sites est désactivée.")
+        if indexer.get_status(aid).get("state") in {"crawling", "indexing"}:
+            raise HTTPException(409, "La synchronisation est déjà en cours.")
+        indexer.queue_site(aid)
+        schedule(aid, refresh_site=True)
+        return JSONResponse({"status": "pending"}, status_code=202)
+    result = await indexer.reindex_affaire(aid, force=force)
+    if "error" in result:
+        raise HTTPException(503, result["error"])
+    return result
+
+
+def _inventory(path: str, state: dict) -> list:
+    docs = []
+    for name, mtime in sorted(indexer._scan(path).items()):
+        try:
+            size = corpus.document(path, name).stat().st_size
+        except (OSError, ValueError):
+            continue
+        docs.append({"name": name, "size": size, "indexed": state.get(name) == mtime})
+    return docs
+
+
+@app.get("/affaires/{aid}/documents")
+async def documents(aid: str):
+    base = await get_base(aid)
+    if base.get("site_url"):
+        return {"documents": await siteindex.documents(aid)}
+    state = await registry.load_index_state(aid)
+    return {"documents": await asyncio.to_thread(_inventory, base["path"], state)}
+
+
+@app.post("/affaires/{aid}/documents", status_code=202)
+async def upload(aid: str, file: UploadFile):
+    base = await get_base(aid)
+    if base.get("site_url"):
+        raise HTTPException(409, "Utilisez une base de fichiers pour cet import.")
+    if not file.size:
+        raise HTTPException(400, "Le document est vide.")
+    if file.size > config.MAX_UPLOAD_MB * 1024**2:
+        raise HTTPException(413, f"Limite par document : {config.MAX_UPLOAD_MB} Mo.")
     try:
-        affaire = await registry.create_affaire(req.name, path=path)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    if not affaire.get("path"):
-        affaire = await registry.set_path(affaire["id"], path)
-    # indexation initiale en tâche de fond ; le watcher prend le relais ensuite.
+        await asyncio.to_thread(corpus.save_upload, base["path"], file.filename or "", file.file)
+    except FileExistsError as exc:
+        raise HTTPException(
+            409, "Un fichier de ce nom existe déjà. Renommez-le avant l’import."
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(
+            409, "Écriture impossible. Vérifiez l’espace libre et les droits sur le dossier."
+        ) from exc
+    schedule(aid, delay=0.5)
+    return {"name": file.filename, "status": "pending"}
+
+
+@app.get("/affaires/{aid}/file")
+async def get_file(aid: str, rel: str):
+    base = await get_base(aid)
+    if base.get("site_url"):
+        raise HTTPException(404, "Ouvrez la page originale depuis les sources.")
+    try:
+        target = corpus.document(base["path"], rel)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(404, "Document introuvable.") from exc
+    disposition = "inline" if target.suffix.lower() == ".pdf" else "attachment"
+    return FileResponse(target, filename=target.name, content_disposition_type=disposition)
+
+
+@app.delete("/affaires/{aid}")
+async def delete_affaire(aid: str):
+    base = await registry.get_affaire(aid)
+    if not base:
+        raise HTTPException(404, "Base introuvable.")
+    lock = indexer._reindex_lock(aid)
+    if base.get("site_url") and lock.locked():
+        raise HTTPException(409, "Attendez la fin de la synchronisation pour supprimer ce site.")
     if watcher:
-        watcher.watch(affaire["id"], path)
-    asyncio.create_task(reindex_affaire(affaire["id"]))
-    return affaire
+        watcher.unwatch(aid)
+    async with lock:
+        await delete_affaire_points(aid)
+        await registry.delete_affaire(aid)
+    return {"deleted": aid}
 
 
-@app.post("/affaires/{affaire_id}/rescan")
-async def rescan(affaire_id: str, force: bool = False):
-    """Resynchronise l'affaire. `?force=true` re-traite tous les fichiers (utile
-    après un changement de découpage) au lieu du seul différentiel par mtime."""
-    if not await registry.get_affaire(affaire_id):
-        raise HTTPException(status_code=404, detail="Affaire introuvable")
-    return await reindex_affaire(affaire_id, force=force)
+@app.get("/affaires/{aid}/context")
+async def get_context(aid: str):
+    base = await get_base(aid)
+    return {"content": ctx.read_context(base["path"])}
 
 
-@app.get("/affaires/{affaire_id}/file")
-async def get_file(affaire_id: str, rel: str):
-    """Sert une pièce du dossier de l'affaire (pour ouvrir le PDF cité à la bonne
-    page). Le chemin est validé : impossible de sortir du dossier de l'affaire."""
-    a = await registry.get_affaire(affaire_id)
-    if not a or not a.get("path"):
-        raise HTTPException(status_code=404, detail="Affaire introuvable")
-    base = os.path.realpath(a["path"])
-    target = os.path.realpath(os.path.join(base, rel))
-    if os.path.commonpath([target, base]) != base or not os.path.isfile(target):
-        raise HTTPException(status_code=404, detail="Fichier introuvable")
-    # inline (et non attachment) pour que le navigateur ouvre le PDF à #page=N
-    return FileResponse(
-        target, filename=os.path.basename(target), content_disposition_type="inline"
-    )
-
-
-@app.delete("/affaires/{affaire_id}")
-async def delete_affaire(affaire_id: str):
-    if not await registry.get_affaire(affaire_id):
-        raise HTTPException(status_code=404, detail="Affaire introuvable")
-    if watcher:
-        watcher.unwatch(affaire_id)
-    await delete_affaire_points(affaire_id)
-    await registry.delete_affaire(affaire_id)
-    return {"deleted": affaire_id}
-
-
-# --- contexte / mémoire de l'affaire (local-legal.md) ------------------------
-
-
-@app.get("/affaires/{affaire_id}/context")
-async def get_context(affaire_id: str):
-    a = await registry.get_affaire(affaire_id)
-    if not a:
-        raise HTTPException(status_code=404, detail="Affaire introuvable")
-    return {"content": ctx.read_context(a["path"]) if a.get("path") else ""}
-
-
-@app.put("/affaires/{affaire_id}/context")
-async def put_context(affaire_id: str, req: ContextRequest):
-    a = await registry.get_affaire(affaire_id)
-    if not a or not a.get("path"):
-        raise HTTPException(status_code=404, detail="Affaire ou dossier introuvable")
-    ctx.write_context(a["path"], req.content)
+@app.put("/affaires/{aid}/context")
+async def put_context(aid: str, req: ContextRequest):
+    base = await get_base(aid)
+    try:
+        ctx.write_context(base["path"], req.content)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(409, "Écriture de la note impossible.") from exc
     return {"saved": True}
 
 
-@app.post("/affaires/{affaire_id}/context/regenerate")
-async def regenerate_context(affaire_id: str):
-    """Régénère local-legal.md à partir des pièces (écrase la version actuelle)."""
-    a = await registry.get_affaire(affaire_id)
-    if not a or not a.get("path"):
-        raise HTTPException(status_code=404, detail="Affaire ou dossier introuvable")
-    from indexer import _read_and_extract
-
-    state = await registry.load_index_state(affaire_id)
-    parts = []
-    for rel in list(state.keys())[:50]:
-        try:
-            # extraction/OCR dans un thread → ne bloque pas la boucle asyncio
-            t = await asyncio.to_thread(_read_and_extract, a["path"], rel) or ""
-        except Exception:
-            t = ""
-        if t.strip():
-            parts.append(f"### {rel}\n{t[:4000]}")
+@app.post("/affaires/{aid}/context/regenerate")
+async def regenerate_context(aid: str):
+    base = await get_base(aid)
+    # Réutiliser les extraits déjà indexés pour éviter un second OCR.
+    async with db.pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT DISTINCT ON (source) source, text FROM chunks WHERE affaire = %s "
+            "ORDER BY source, id LIMIT 50",
+            (aid,),
+        )
+        parts = [f"### {name}\n{text}" for name, text in await cur.fetchall()]
     if not parts:
-        raise HTTPException(status_code=400, detail="Aucune pièce indexée à résumer")
-    content = await ctx.generate_context(a["name"], a["path"], "\n\n".join(parts))
+        raise HTTPException(400, "Aucun document indexé à résumer.")
+    try:
+        content = await ctx.generate_context(base["name"], base["path"], "\n\n".join(parts))
+    except (ValueError, OSError, KeyError, httpx.HTTPError) as exc:
+        raise HTTPException(
+            503, "Génération impossible. Vérifiez le modèle et les droits d’écriture."
+        ) from exc
     return {"content": content}
 
 
-# ---------------------------------------------------------------------------
-# Conversations (historique persistant)
-# ---------------------------------------------------------------------------
-
-
 @app.get("/conversations")
-async def get_conversations():
-    return {"conversations": await convs.list_conversations()}
+async def get_conversations(request: Request):
+    items = await convs.list_conversations(owner=request.state.user.owner)
+    ids = {aid for item in items for aid in item["grounding"]}
+    allowed = await assistant.available_bases(request, ids)
+    return {"conversations": [item for item in items if set(item["grounding"]).issubset(allowed)]}
 
 
 @app.post("/conversations")
-async def create_conversation(req: ConversationCreate):
-    return await convs.create_conversation(req.title or "Nouvelle conversation")
+async def create_conversation(request: Request, req: ConversationCreate):
+    await assistant.selection(request, req.grounding or [])
+    return await convs.create_conversation(
+        req.title or "Nouvelle conversation",
+        owner=request.state.user.owner,
+        grounding=req.grounding,
+    )
 
 
 @app.get("/conversations/{cid}")
-async def get_conversation(cid: str):
-    c = await convs.get_conversation(cid)
+async def get_conversation(request: Request, cid: str):
+    c = await convs.get_conversation(cid, owner=request.state.user.owner)
     if not c:
-        raise HTTPException(status_code=404, detail="Conversation introuvable")
+        raise HTTPException(404, "Conversation introuvable.")
+    await assistant.selection(request, c["grounding"], c)
     return c
 
 
 @app.put("/conversations/{cid}")
-async def update_conversation(cid: str, req: ConversationUpdate):
+async def update_conversation(request: Request, cid: str, req: ConversationCreate):
+    previous = await get_conversation(request, cid)
+    grounding = previous["grounding"] if req.grounding is None else req.grounding
+    if req.grounding is not None:
+        await assistant.selection(request, grounding, previous)
     c = await convs.save_conversation(
-        cid, title=req.title, grounding=req.grounding, messages=req.messages
+        cid, title=req.title, grounding=grounding, owner=request.state.user.owner
     )
     if not c:
-        raise HTTPException(status_code=404, detail="Conversation introuvable")
+        raise HTTPException(409, "La conversation a changé. Rechargez votre historique.")
     return c
 
 
 @app.delete("/conversations/{cid}")
-async def delete_conversation(cid: str):
-    if not await convs.delete_conversation(cid):
-        raise HTTPException(status_code=404, detail="Conversation introuvable")
+async def delete_conversation(request: Request, cid: str):
+    await get_conversation(request, cid)
+    if not await convs.delete_conversation(cid, owner=request.state.user.owner):
+        raise HTTPException(404, "Conversation introuvable.")
     return {"deleted": cid}
 
 
-# ---------------------------------------------------------------------------
-# Conversation (génération)
-# ---------------------------------------------------------------------------
-
-
-# id sentinelle envoyé par le frontend quand « Recherche internet » est coché
-WEB_GROUNDING = "__internet__"
-LEGALREF_GROUNDING = "__legalref__"
-
-
-def _parse_legalref_scope(entry: str) -> dict:
-    """Décode une entrée de grounding Légifrance en un scope de recherche.
-
-    « __legalref__ » → tout ; « __legalref__|fond|CASS » → une juridiction ;
-    « __legalref__|code|Code civil » → un code précis.
-    """
-    parts = entry.split("|", 2)
-    if len(parts) == 3 and parts[1] in ("fond", "code"):
-        return {parts[1]: parts[2]}
-    return {}
-
-
-def _event(obj: dict) -> str:
-    return json.dumps(obj, ensure_ascii=False) + "\n"
-
-
-async def _persist_turn(
-    cid: str, question: str, answer: str, sources: list[dict], grounding: list[str]
-) -> None:
-    """Ajoute le tour (question + réponse) à la conversation en base. Le serveur
-    est autorité sur les messages ; le client ne gère plus que titre/grounding."""
-    try:
-        convo = await convs.get_conversation(cid)
-        if convo is None:
-            return
-        msgs = list(convo.get("messages") or [])
-        msgs.append({"role": "user", "content": question})
-        msgs.append({"role": "assistant", "content": answer, "sources": sources})
-        await convs.save_conversation(cid, messages=msgs, grounding=grounding)
-    except Exception:
-        log.exception("persistance du tour échouée (conversation %s)", cid)
-
-
-@app.post("/chat")
-async def chat(req: ChatRequest):
-    """Réponse en streaming (NDJSON). Événements :
-    {"type":"status","text":...}   étapes (recherche, rédaction…)
-    {"type":"sources","sources":[...]}   sources utilisées
-    {"type":"warning","text":...}  garde-fou (RAG vide, peu pertinent, non validé…)
-    {"type":"token","text":...}    fragments de réponse au fil de l'eau
-    {"type":"revised","text":...}  réponse réécrite après vérification (remplace le draft)
-    {"type":"verdict","verdict":"APPROVED|REVISE|REJECT","revised":bool,"issues":[...]}
-    {"type":"done"} / {"type":"error","text":...}
-    """
-    affaire_ids = [
-        a for a in req.affaires if a != WEB_GROUNDING and not a.startswith(LEGALREF_GROUNDING)
-    ]
-    use_web = WEB_GROUNDING in req.affaires
-    legalref_scopes = [a for a in req.affaires if a.startswith(LEGALREF_GROUNDING)]
-    use_legalref = bool(legalref_scopes)
-
-    async def gen():
-        try:
-            passages_parts, sources_out = [], []
-            # Relevé de recherche : ce que CHAQUE source cochée a réellement rendu.
-            # Sans lui, une base muette (question hors de son champ, service arrêté)
-            # est indiscernable d'une base cassée — l'utilisateur ne peut pas savoir
-            # si le silence est un résultat ou une panne.
-            probes: list[dict] = []
-
-            # 1) recherche internet (opt-in) — SEULE la question part vers le web
-            if use_web:
-                yield _event({"type": "status", "text": "Recherche internet…", "step": "web"})
-                hits = await web_search(req.message)
-                probes.append({"kind": "web", "count": len(hits)})
-                for r in hits:
-                    passages_parts.append(
-                        f"[Web: {r['title']} — {r['url']}]\n{r.get('snippet','')}\n{r.get('text','')}"
-                    )
-                    sources_out.append({"source": r["title"] or r["url"], "url": r["url"]})
-
-            # 1bis) référentiel Légifrance local (opt-in) — reste sur la machine.
-            #       Une recherche par base sélectionnée (un code, une juridiction…).
-            if use_legalref:
-                yield _event(
-                    {"type": "status", "text": "Recherche Légifrance (local)…", "step": "legalref"}
-                )
-                # Une requête par base, en parallèle : l'ordre des résultats reste
-                # celui des bases sélectionnées, donc la déduplication est stable.
-                per_scope = await asyncio.gather(
-                    *(
-                        legalref.search(req.message, **_parse_legalref_scope(entry))
-                        for entry in legalref_scopes
-                    )
-                )
-                seen_law: set[str] = set()
-                # Le relevé est fait PAR BASE : « Code civil : 0 » est une
-                # information utile, elle dit que la question sort de son champ.
-                for entry, hits in zip(legalref_scopes, per_scope, strict=True):
-                    probes.append({"kind": "legalref", "scope": entry, "count": len(hits)})
-                for r in (hit for scope in per_scope for hit in scope):
-                    if r["source"] in seen_law:
-                        continue
-                    seen_law.add(r["source"])
-                    passages_parts.append(f"[Légifrance · {r['source']}]\n{r['text']}")
-                    sources_out.append({"source": r["source"], "law": True})
-
-            # 2) recherche dans les affaires (RAG local) — UNIQUEMENT dans celles
-            #    qui ont été cochées. Aucune affaire cochée = aucune recherche : le
-            #    grounding est un acte explicite. Chercher « dans tout le corpus »
-            #    par défaut ferait remonter les pièces d'AUTRES dossiers, donc
-            #    d'autres clients — inacceptable sous secret professionnel — et
-            #    masquerait le fait que la réponse ne repose sur aucune source.
-            if affaire_ids:
-                yield _event({"type": "status", "text": "Analyse des pièces…", "step": "rag"})
-                found = await search(req.message, affaires=affaire_ids, top_k=5)
-                probes.append(
-                    {"kind": "affaires", "count": len(found), "affaires": len(affaire_ids)}
-                )
-                for s in found:
-                    page = s.get("page")
-                    label = f"{s['source']} p.{page}" if page else s["source"]
-                    passages_parts.append(f"[Source: {label}]\n{s['text']}")
-                    sources_out.append(
-                        {
-                            "source": s["source"],
-                            "affaire": s["affaire"],
-                            "page": page,
-                            "score": round(s["score"], 3),
-                        }
-                    )
-
-            yield _event({"type": "retrieval", "probes": probes})
-            yield _event({"type": "sources", "sources": sources_out})
-
-            # 2bis) garde-fou n°1 : aucun extrait → réponse non fondée sur le dossier.
-            #       On distingue « rien de sélectionné » de « rien de trouvé ».
-            has_selection = bool(affaire_ids or use_web or use_legalref)
-            warning = chat_utils.missing_context_warning(bool(passages_parts), has_selection)
-            if warning:
-                yield _event({"type": "warning", "text": warning})
-
-            # 3) contexte/mémoire (local-legal.md) des affaires sélectionnées
-            context_blocks = []
-            for aid in affaire_ids:
-                a = await registry.get_affaire(aid)
-                if a and a.get("path"):
-                    note = ctx.read_context(a["path"])
-                    if note.strip():
-                        context_blocks.append(f"# Contexte de l'affaire « {a['name']} »\n{note}")
-
-            user_content = ""
-            if context_blocks:
-                user_content += "\n\n".join(context_blocks) + "\n\n"
-            user_content += (
-                f"Extraits de sources disponibles :\n\n{chr(10).join(passages_parts)}\n\n"
-                f"Question : {req.message}"
-            )
-            # historique assaini (rôles filtrés) et plafonné (fenêtre de contexte)
-            history = chat_utils.sanitize_history(req.history, config.MAX_HISTORY_MESSAGES)
-            messages = [{"role": "system", "content": SYSTEM_PROMPT}]
-            messages.extend(history)
-            messages.append({"role": "user", "content": user_content})
-
-            # 4) génération en streaming depuis Ollama
-            yield _event({"type": "status", "text": "Rédaction…", "step": "draft"})
-            answer_parts: list[str] = []
-            async with httpx.AsyncClient(timeout=300) as client:
-                async with client.stream(
-                    "POST",
-                    f"{OLLAMA_HOST}/api/chat",
-                    json={"model": CHAT_MODEL, "messages": messages, "stream": True},
-                ) as resp:
-                    resp.raise_for_status()
-                    async for line in resp.aiter_lines():
-                        if not line.strip():
-                            continue
-                        obj = json.loads(line)
-                        tok = obj.get("message", {}).get("content", "")
-                        if tok:
-                            answer_parts.append(tok)
-                            yield _event({"type": "token", "text": tok})
-                        if obj.get("done"):
-                            break
-
-            # Keep only the ANSWER (the <analyse> block is ephemeral reasoning,
-            # never persisted nor replayed into the history).
-            _, reponse = chat_utils.split_reasoning("".join(answer_parts))
-
-            # --- Independent verification loop -----------------------------
-            # A separate agent audits the draft against the provided extracts;
-            # flagged answers are revised and re-audited, up to a bounded number
-            # of rounds. Fail-safe: a non-APPROVED verdict surfaces a warning and
-            # never silently passes.
-            # The verifier must see the SAME grounding the drafter had (source
-            # extracts AND the affaire context notes), otherwise it would flag
-            # context-backed claims as unsupported.
-            extracts = "\n\n".join(context_blocks + passages_parts)
-            if config.VERIFY_ENABLED and reponse.strip():
-                try:
-                    yield _event(
-                        {"type": "status", "text": "Vérification indépendante…", "step": "verify"}
-                    )
-                    verdict = await verifier.verify(req.message, extracts, reponse)
-                    revisions = 0
-                    while (
-                        verdict["verdict"] == "REVISE" and revisions < config.VERIFY_MAX_REVISIONS
-                    ):
-                        yield _event(
-                            {"type": "status", "text": "Révision de la réponse…", "step": "revise"}
-                        )
-                        revised = await verifier.revise(
-                            req.message, extracts, reponse, verdict["issues"]
-                        )
-                        if revised.strip():
-                            reponse = revised
-                            yield _event({"type": "revised", "text": reponse})
-                        # Cette seconde vérification est une passe complète du modèle :
-                        # sans statut dédié, l'interface resterait figée sur « Révision »
-                        # pendant deux passes, ce qui se lit comme un blocage.
-                        yield _event(
-                            {
-                                "type": "status",
-                                "text": "Nouvelle vérification…",
-                                "step": "verify2",
-                            }
-                        )
-                        verdict = await verifier.verify(req.message, extracts, reponse)
-                        revisions += 1
-                    yield _event(
-                        {
-                            "type": "verdict",
-                            "verdict": verdict["verdict"],
-                            "revised": revisions > 0,
-                            "issues": verdict["issues"][:8],
-                        }
-                    )
-                    if verdict["verdict"] != "APPROVED":
-                        yield _event(
-                            {
-                                "type": "warning",
-                                "text": "Le vérificateur n'a pas pleinement validé cette "
-                                "réponse : à contrôler manuellement avant tout usage.",
-                            }
-                        )
-                except Exception:
-                    log.exception("verification loop failed")
-                    yield _event(
-                        {
-                            "type": "warning",
-                            "text": "Vérification indisponible : la réponse n'a pas été "
-                            "auditée, contrôlez-la manuellement.",
-                        }
-                    )
-
-            # Guardrail #2: sources were provided but the answer cites none of
-            # them -> possible unsupported assertion.
-            local_sources = [s["source"] for s in sources_out if "url" not in s]
-            cite_warning = chat_utils.uncited_answer_warning(reponse, local_sources)
-            if cite_warning:
-                yield _event({"type": "warning", "text": cite_warning})
-
-            # 5) persistance serveur du tour (filet de sécurité : même si le
-            #    client se ferme après réception, l'échange est sauvegardé).
-            if req.conversation_id and reponse.strip():
-                await _persist_turn(
-                    req.conversation_id, req.message, reponse, sources_out, req.affaires
-                )
-            yield _event({"type": "done"})
-        except Exception as e:
-            log.exception("échec de génération")
-            yield _event({"type": "error", "text": str(e)})
-
-    return StreamingResponse(gen(), media_type="application/x-ndjson")
-
-
 class NoCacheStaticFiles(StaticFiles):
-    """Sert le frontend en forçant la revalidation (Cache-Control: no-cache) :
-    après une mise à jour, le navigateur ne sert jamais un ancien JS/CSS en cache
-    (il renvoie un 304 si le fichier est inchangé — donc quasi gratuit)."""
-
     async def get_response(self, path, scope):
         resp = await super().get_response(path, scope)
         resp.headers["Cache-Control"] = "no-cache"
         return resp
 
 
-# Sert le frontend statique. Doit rester APRÈS les routes ci-dessus.
-app.mount("/", NoCacheStaticFiles(directory="frontend", html=True), name="frontend")
+app.mount(
+    "/",
+    NoCacheStaticFiles(directory=Path(__file__).parent / "frontend", html=True),
+    name="frontend",
+)

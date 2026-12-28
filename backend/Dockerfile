@@ -1,22 +1,16 @@
-FROM python:3.12-slim
+FROM python:3.15-slim-trixie
 
-# Dépendances système pour l'OCR des PDF scannés (Tesseract + français) et la
-# rastérisation PDF (Poppler, requis par pdf2image).
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 RUN apt-get update && apt-get install -y --no-install-recommends \
         tesseract-ocr tesseract-ocr-fra poppler-utils \
-    && rm -rf /var/lib/apt/lists/*
-
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd -g 1000 locallegal && useradd --uid 1000 --gid 1000 --create-home locallegal
 WORKDIR /app
-
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-
-# Aucun modèle n'est embarqué : génération ET embeddings sont servis par Ollama,
-# qui tourne en natif pour accéder au GPU Metal (Docker Desktop ne l'expose pas
-# au conteneur). L'image reste donc légère et sans dépendance à torch.
-
-COPY . .
-
+RUN pip install --no-cache-dir -r requirements.txt && pip check
+COPY *.py ./
+COPY frontend ./frontend
+USER 1000:1000
 EXPOSE 8000
-
-CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]
+# Un seul processus partage les observateurs et les sessions entre les requêtes.
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]

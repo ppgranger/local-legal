@@ -1,26 +1,32 @@
-"""Tests for the embedding engine (Ollama-backed).
+"""Teste le calcul des vecteurs en simulant les appels à Ollama.
 
-Ollama itself is stubbed — these tests must run without a running Ollama. What
-they pin is the contract the rest of the RAG relies on: order preservation
-(vectors are zipped with their chunks at insert time), prefix handling (needed
-if an E5-family model is ever swapped in), the model actually requested, and the
-split between the two Ollama endpoints — batch for indexing, single for queries,
-which is a measured performance choice, not an accident.
+La recherche documentaire dépend de l’ordre des vecteurs, associés aux passages
+lors de l’insertion. Les tests vérifient aussi les préfixes des modèles E5, le
+modèle demandé et l’emploi de /api/embed pour les questions et les passages.
 """
 
 import config
 import embeddings
+import httpx
 import pytest
 
 
 class _StubClient:
-    """Stands in for httpx.AsyncClient: records payloads, returns fake vectors.
+    """Remplace httpx.AsyncClient, enregistre les requêtes et renvoie des vecteurs fictifs.
 
-    Serves both endpoints, so a test can assert which one was used.
+    Les deux formats de réponse permettent de vérifier quelle route a été appelée.
     """
 
     def __init__(self, sink):
         self.sink = sink
+
+    async def get(self, url):
+        assert url.endswith("/api/tags")
+        return embeddings.httpx.Response(
+            200,
+            request=embeddings.httpx.Request("GET", url),
+            json={"models": [{"name": config.EMBED_MODEL}]},
+        )
 
     async def post(self, url, json):
         self.sink.append({"url": url, **json})
@@ -48,8 +54,9 @@ class _StubClient:
 
 @pytest.fixture
 def sent(monkeypatch):
-    """Captures the payloads that would have been sent to Ollama."""
+    """Collecte le contenu des requêtes destinées à Ollama."""
     payloads: list[dict] = []
+    monkeypatch.setattr(config, "EMBED_DIM", 2)
     monkeypatch.setattr(embeddings.httpx, "AsyncClient", lambda **kw: _StubClient(payloads))
     return payloads
 
@@ -69,8 +76,12 @@ async def test_passages_are_embedded_with_the_configured_model(sent):
 
 
 async def test_indexing_uses_the_batch_endpoint(sent):
-    """Un seul appel pour tout un lot : c'est ce qui fait passer l'indexation de
-    5,3 à 28,7 chunks/s (mesuré sur chunks réels), et elle est à 98 % embedding."""
+    """Vérifie que le serveur envoie tout le lot en un seul appel.
+
+    Lors d’une mesure sur des passages réels, la vectorisation représentait 98 %
+    du temps d’indexation. L’envoi par lots a fait passer le débit de 5,3 à 28,7
+    passages par seconde.
+    """
     await embeddings.embed_passages([f"chunk {i}" for i in range(10)])
     assert len(sent) == 1
     assert sent[0]["url"].endswith("/api/embed")
@@ -83,24 +94,23 @@ async def test_long_input_is_split_into_batches(sent, monkeypatch):
     assert [len(p["input"]) for p in sent] == [4, 4, 2]
 
 
-async def test_query_uses_the_single_endpoint(sent):
-    """La recherche n'embarque qu'un texte, où le point d'entrée unitaire est
-    plus rapide que le lot (149 ms contre 173 ms)."""
+async def test_query_uses_the_supported_embedding_endpoint(sent):
     await embeddings.embed_query("droit au silence")
     assert len(sent) == 1
-    assert sent[0]["url"].endswith("/api/embeddings")
-    assert sent[0]["prompt"] == config.EMBED_QUERY_PREFIX + "droit au silence"
+    assert sent[0]["url"].endswith("/api/embed")
+    assert sent[0]["input"] == [config.EMBED_QUERY_PREFIX + "droit au silence"]
 
 
 async def test_prefixes_are_applied_when_configured(sent, monkeypatch):
-    """bge-m3 needs no prefix, but an E5 swap must still be honoured — the
-    asymmetry is what makes those models work."""
+    """BGE-M3 fonctionne sans préfixe. Les modèles E5 exigent des préfixes distincts
+    pour les questions et les passages.
+    """
     monkeypatch.setattr(config, "EMBED_QUERY_PREFIX", "query: ")
     monkeypatch.setattr(config, "EMBED_PASSAGE_PREFIX", "passage: ")
     await embeddings.embed_passages(["texte"])
     await embeddings.embed_query("texte")
     assert sent[0]["input"] == ["passage: texte"]
-    assert sent[1]["prompt"] == "query: texte"
+    assert sent[1]["input"] == ["query: texte"]
 
 
 async def test_embed_query_returns_a_flat_vector(sent):
@@ -109,9 +119,10 @@ async def test_embed_query_returns_a_flat_vector(sent):
 
 
 async def test_passage_order_is_preserved_across_batches(sent, monkeypatch):
-    """Les vecteurs sont appariés aux chunks à l'insertion : un réordonnancement
-    ici rattacherait silencieusement chaque passage au mauvais texte. Le découpage
-    en lots parallèles rend ce risque réel — d'où ce test sur plusieurs lots."""
+    """Les lots traités en parallèle doivent conserver l’ordre des passages.
+
+    Un changement d’ordre associerait les vecteurs aux mauvais textes à l’insertion.
+    """
     monkeypatch.setattr(config, "EMBED_BATCH_SIZE", 2)
     longueurs = [1, 3, 2, 5, 4]
     vectors = await embeddings.embed_passages(["x" * n for n in longueurs])
@@ -122,3 +133,22 @@ async def test_passage_order_is_preserved_across_batches(sent, monkeypatch):
 async def test_empty_input_skips_the_call(sent):
     assert await embeddings.embed_passages([]) == []
     assert sent == []
+
+
+@pytest.mark.parametrize(
+    "vector", [[1], [1, 0, 0], [0, 0], [None, 1], ["9", 1], [float("nan"), 1], [float("inf"), 1]]
+)
+async def test_invalid_vector_is_not_sent_to_postgres(sent, monkeypatch, vector):
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"embeddings": [vector]}
+
+    async def invalid_post(self, url, json):
+        return Response()
+
+    monkeypatch.setattr(_StubClient, "post", invalid_post)
+    with pytest.raises(httpx.DecodingError):
+        await embeddings.embed_query("salle")

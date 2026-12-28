@@ -1,16 +1,14 @@
-"""
-Base de données unique (PostgreSQL) — le seul magasin d'état de local-legal.
+"""Stockage des bases documentaires et des conversations dans PostgreSQL.
 
-Tout le persistant vit ici, dans une seule base ACID :
-- `chunks`         : les vecteurs (pgvector, index HNSW cosinus) ;
-- `affaires`       : le registre des affaires ;
-- `index_state`    : les mtimes des fichiers indexés (resync incrémentale) ;
-- `conversations`  : l'historique des conversations.
+Le registre des bases (`affaires`), la copie des pages (`site_pages`), les passages
+et leurs vecteurs (`chunks`), les dates des fichiers (`index_state`) et le profil
+d’indexation (`meta`) permettent de retrouver les sources d’une réponse.
+Les échanges (`conversations`) et le texte de leurs pièces (`conversation_attachments`)
+restent séparés de l’index partagé.
 
-Le pool de connexions est partagé par tous les modules (rag, affaires,
-conversations). Il est ouvert au démarrage via init(), qui crée aussi le schéma
-et migre une éventuelle ancienne base fichier (data/*.json) vers PostgreSQL.
-"""
+Les fichiers originaux, notes de contexte et comptes nominatifs restent sur disque.
+Au démarrage, init() ouvre le groupe de connexions partagé, prépare le schéma et
+migre, si nécessaire, les anciens fichiers JSON."""
 
 import json
 import logging
@@ -45,21 +43,12 @@ async def _legacy_chunk_count(conn) -> int:
 
 
 async def _guard_embedding_model(conn) -> bool:
-    """Empêche la cohabitation de deux espaces vectoriels incompatibles.
+    """Empêche de comparer des vecteurs calculés avec des modèles incompatibles.
 
-    Des vecteurs produits par un modèle A sont du BRUIT face à une requête
-    encodée par un modèle B : la similarité cosinus n'a plus aucun sens. Changer
-    `EMBED_MODEL` sans purger corromprait donc la recherche en silence — le pire
-    des modes de défaillance pour un assistant juridique.
-
-    On mémorise le couple (modèle, dimension) en base et, s'il a changé, on
-    supprime `chunks` (la dimension d'une colonne vector(N) n'étant pas
-    modifiable en place, DROP couvre uniformément les deux cas) puis on vide
-    `index_state` pour que le watcher réindexe tout.
-
-    C'est sûr : `chunks` et `index_state` sont des données DÉRIVÉES, toujours
-    reconstructibles depuis les pièces sources. Retourne True si une purge a eu
-    lieu (le contenu est alors réindexé automatiquement).
+    Au changement de modèle ou de dimension, supprimer la table des passages
+    et vider les dates d’indexation. La nouvelle table aura la dimension requise.
+    Les documents sur disque et les copies locales des sites servent à reconstruire
+    les passages. Renvoie True si la reconstruction est nécessaire.
     """
     await conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
     cur = await conn.execute("SELECT key, value FROM meta WHERE key IN ('embed_model','embed_dim')")
@@ -175,6 +164,41 @@ async def init() -> None:
             )
             """
         )
+        await conn.execute("ALTER TABLE affaires ADD COLUMN IF NOT EXISTS site_url TEXT")
+        await conn.execute(
+            "ALTER TABLE affaires ADD COLUMN IF NOT EXISTS site_synced_at TIMESTAMPTZ"
+        )
+        # La copie locale survit à la reconstruction de chunks en cas de changement de modèle.
+        await conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS site_pages (
+                affaire TEXT NOT NULL REFERENCES affaires(id) ON DELETE CASCADE,
+                url     TEXT NOT NULL,
+                title   TEXT NOT NULL,
+                texte   TEXT NOT NULL,
+                PRIMARY KEY (affaire, url)
+            )
+            """
+        )
+        await conn.execute(
+            """ALTER TABLE site_pages
+                ADD COLUMN IF NOT EXISTS form_url TEXT,
+                ADD COLUMN IF NOT EXISTS document_url TEXT,
+                ADD COLUMN IF NOT EXISTS fingerprint TEXT,
+                ADD COLUMN IF NOT EXISTS title_terms TEXT[]"""
+        )
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS site_pages_titles_gin ON site_pages USING gin (title_terms)"
+        )
+        # Les anciens parcours limités à 30 pages ne sont pas des synchronisations complètes.
+        await conn.execute(
+            """WITH first_upgrade AS (
+                   INSERT INTO meta (key, value) VALUES ('full_site_crawl', '1')
+                   ON CONFLICT DO NOTHING RETURNING key
+               )
+               UPDATE affaires SET site_synced_at = NULL
+               WHERE site_url IS NOT NULL AND EXISTS (SELECT 1 FROM first_upgrade)"""
+        )
         await conn.execute(
             """
             CREATE TABLE IF NOT EXISTS conversations (
@@ -188,13 +212,41 @@ async def init() -> None:
             """
         )
 
+        # Les conversations historiques restent privées jusqu’à migration explicite.
+        await conn.execute(
+            "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS owner TEXT NOT NULL DEFAULT 'legacy'"
+        )
+        # Avant le verrouillage, grounding ne décrivait que la dernière sélection.
+        # Une ancienne conversation peut contenir des extraits d'autres bases.
+        # Conserver ces archives sans les attribuer à la dernière sélection.
+        await conn.execute(
+            "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS scope_verified BOOLEAN NOT NULL DEFAULT FALSE"
+        )
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS conversations_owner_updated ON conversations (owner, updated_at DESC)"
+        )
+        await conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS conversation_attachments (
+                conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                id              TEXT NOT NULL,
+                name            TEXT NOT NULL,
+                size_bytes      BIGINT NOT NULL,
+                content         TEXT NOT NULL,
+                page_offsets    INTEGER[],
+                PRIMARY KEY (conversation_id, id)
+            )
+            """
+        )
+        await conn.execute("CREATE INDEX IF NOT EXISTS affaires_name ON affaires (lower(name))")
+
     await _migrate_json()
 
 
 async def ping() -> bool:
     """Vérifie que la base répond (health check /health/ready)."""
     try:
-        async with pool.connection() as conn:
+        async with pool.connection(timeout=2) as conn:
             await conn.execute("SELECT 1")
         return True
     except Exception:
@@ -212,6 +264,9 @@ async def _migrate_json() -> None:
     from psycopg.types.json import Jsonb
 
     async with pool.connection() as conn:
+        migrated = await conn.execute("SELECT 1 FROM meta WHERE key = 'legacy_json_migrated'")
+        if await migrated.fetchone():
+            return
         # affaires.json
         aff_json = config.DATA_DIR / "affaires.json"
         if await _count(conn, "affaires") == 0 and aff_json.exists():
@@ -258,3 +313,7 @@ async def _migrate_json() -> None:
                 n += 1
             if n:
                 log.info("migré %d conversations depuis %s", n, conv_dir)
+        # Ne pas recréer les données supprimées au prochain démarrage.
+        await conn.execute(
+            "INSERT INTO meta(key,value) VALUES ('legacy_json_migrated','yes') ON CONFLICT DO NOTHING"
+        )

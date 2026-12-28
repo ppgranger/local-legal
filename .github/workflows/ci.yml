@@ -3,14 +3,33 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      inference:
+        description: Installer Ollama, BGE-M3 et Ministral 3B sur le serveur de test Linux
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
+    name: Python ${{ matrix.python }} et PostgreSQL 16
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.14", "3.15"]
 
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        image: pgvector/pgvector:1.0.0-pg16
         env:
           POSTGRES_DB: local_legal
           POSTGRES_USER: local_legal
@@ -18,30 +37,161 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U local_legal"
-          --health-interval 10s
+          --health-cmd "pg_isready -U local_legal -d local_legal"
+          --health-interval 5s
           --health-timeout 5s
-          --health-retries 5
+          --health-retries 12
 
     env:
-      DATABASE_URL: postgresql://local_legal:local_legal@localhost:5432/local_legal
+      DATABASE_URL: postgresql://local_legal:local_legal@127.0.0.1:5432/local_legal
+      OLLAMA_HOST: http://127.0.0.1:1
 
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
         with:
-          python-version: "3.12"
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
           cache: pip
+          cache-dependency-path: |
+            backend/requirements*.txt
+            pyproject.toml
+      - name: Installer et vérifier les dépendances
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r backend/requirements-dev.txt
+          python -m pip check
+      - name: Vérifier le code et son format
+        run: |
+          ruff check backend deploy e2e
+          ruff format --check backend deploy e2e
+      - name: Tester les services et la recherche avec pgvector
+        run: python -m pytest -ra
+      - uses: actions/setup-node@v7
+        if: matrix.python == '3.15'
+        with:
+          node-version: "lts/*"
+          package-manager-cache: false
+      - name: Vérifier le JavaScript de l’application
+        if: matrix.python == '3.15'
+        run: |
+          for file in backend/frontend/*.js; do node --check "$file"; done
+          node --test e2e/render.test.cjs
+      - name: Installer Chromium et Playwright
+        if: matrix.python == '3.15'
+        run: |
+          python -m pip install --group browser
+          python -m playwright install --with-deps chromium
+      - name: Tester l’interface sur ordinateur et mobile sans Ollama
+        if: matrix.python == '3.15'
+        env:
+          LOCAL_LEGAL_DATA: ${{ runner.temp }}/ui-data
+          LOCAL_LEGAL_ROOT: ${{ runner.temp }}/ui-documents
+          ORGANIZATION_NAME: Service documentaire
+          WATCH_MODE: polling
+          E2E_URL: http://127.0.0.1:8765
+        run: |
+          export LOCAL_LEGAL_ADMIN_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          export LOCAL_LEGAL_USER_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          python -m uvicorn app:app --app-dir backend --host 127.0.0.1 --port 8765 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          curl --retry 20 --retry-connrefused --retry-delay 1 --max-time 3 --fail --silent --show-error "$E2E_URL/health"
+          python -m pytest -ra e2e/test_ui.py
 
-      - name: Installer les dépendances
-        run: pip install -r backend/requirements-dev.txt
+  installer:
+    name: Installateur sur ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15"
+      - name: Tester la gestion du serveur
+        env:
+          PYTHONUTF8: "1"
+        run: python -m unittest discover -s deploy
+      - name: Tester les profils matériels sans dépendance
+        env:
+          PYTHONPATH: backend
+          PYTHONUTF8: "1"
+        run: python -m unittest discover -s backend/tests -p test_hardware.py
+      - name: Simuler l’installation Linux et macOS
+        if: runner.os != 'Windows'
+        run: |
+          for file in *.command install.sh backend/run.sh; do bash -n "$file"; done
+          ./install.sh plan --organization "Service documentaire"
+          ./install.sh plan --lan 192.168.10.5 --model ministral-3:3b
+          test ! -f .env
+      - name: Simuler l’installation Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          .\install.ps1 plan --organization "Service documentaire"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\install.ps1 plan --lan 192.168.10.5 --model ministral-3:3b
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path .env) { throw "La simulation a écrit une configuration." }
+      - name: Valider les profils Compose et construire le serveur
+        if: runner.os == 'Linux'
+        env:
+          POSTGRES_PASSWORD: test-compose
+          LOCAL_LEGAL_ADMIN_TOKEN: ci-compose-placeholder-not-used-for-login
+        run: |
+          docker compose --profile '*' config --quiet
+          for gpu in amd nvidia; do
+            docker compose -f docker-compose.yml -f "deploy/$gpu.yml" --profile '*' config --quiet
+          done
+          docker compose build backend
+      - name: Tester PostgreSQL et le certificat HTTPS par IP derrière Docker
+        if: runner.os == 'Linux'
+        env:
+          LAN_IP: 127.0.0.1
+          COMPOSE_PROFILES: lan
+        run: |
+          export POSTGRES_PASSWORD="$(openssl rand -hex 32)"
+          export LOCAL_LEGAL_ADMIN_TOKEN="$(openssl rand -hex 32)"
+          export APP_UID="$(id -u)" APP_GID="$(id -g)"
+          trap 'docker compose down' EXIT
+          docker compose up -d --no-build --wait --wait-timeout 180
+          for n in {1..20}; do
+            if docker compose exec -T gateway cat /data/caddy/pki/authorities/local/root.crt > local-legal-ca.crt && test -s local-legal-ca.crt; then
+              break
+            fi
+            sleep 1
+          done
+          curl --retry 8 --retry-connrefused --retry-delay 1 --max-time 5 --fail --cacert local-legal-ca.crt https://127.0.0.1:8443/health
+          python e2e/check_deployment.py tls
 
-      - name: Lint (ruff)
-        run: ruff check backend/
-
-      - name: Format (ruff)
-        run: ruff format --check backend/
-
-      - name: Tests (pytest + intégration PostgreSQL)
-        run: pytest
+  inference:
+    name: Installation Linux et question sur une pièce fictive avec Mistral
+    if: github.event_name == 'workflow_dispatch' && inputs.inference
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15"
+      - name: Installer, redémarrer et vérifier les modèles et les citations
+        run: |
+          mkdir -p data/corpus/accueil
+          echo "La salle d’accueil porte le nom de CYPRÈS. Ce nom figure à l’entrée du bâtiment." > data/corpus/accueil/consigne.txt
+          ./install.sh install --gpu cpu --model ministral-3:3b
+          ./install.sh stop
+          ./install.sh start
+          ./install.sh status
+          ./install.sh doctor
+          python e2e/check_deployment.py inference
+          ./install.sh uninstall
+          test -s data/corpus/accueil/consigne.txt

@@ -1,17 +1,11 @@
-"""
-Surveillance des dossiers d'affaires (watchdog).
+"""Surveillance des dossiers documentaires avec watchdog.
 
-À chaque changement de fichier dans le dossier d'une affaire, on planifie une
-resynchronisation (avec debounce, car les éditeurs écrivent par à-coups). Le
-watcher tourne dans des threads ; la resync (asynchrone) est renvoyée sur la
-boucle asyncio principale du backend.
-
-Deux modes selon l'environnement (variable WATCH_MODE) :
-- `fsevents` (défaut, backend natif macOS) → événements instantanés.
-- `polling`  (backend en conteneur Docker) → re-scan périodique, car les
-  événements de fichiers de l'hôte ne remontent pas de façon fiable dans un
-  conteneur Docker Desktop sur macOS. Intervalle : WATCH_POLL_INTERVAL (s).
-"""
+Le mode `native` utilise les événements du système. Dans Docker, le mode
+`polling` compare le contenu des dossiers toutes les WATCH_POLL_INTERVAL
+secondes pour détecter aussi les modifications effectuées sur l’hôte.
+Après deux secondes sans nouvel événement pour une base, le processus
+planifie sa synchronisation sur la boucle asyncio du serveur. L’actualisation
+quotidienne des sites est gérée séparément par indexer.watch_sites."""
 
 import asyncio
 import logging
@@ -28,7 +22,7 @@ from watchdog.observers.polling import PollingObserver
 
 log = logging.getLogger(__name__)
 
-_DEBOUNCE_S = 2.0  # délai de calme avant de déclencher une resync
+_DEBOUNCE_S = 2.0  # délai de regroupement des événements par base
 _WATCH_MODE = config.WATCH_MODE
 _POLL_INTERVAL = config.WATCH_POLL_INTERVAL
 
@@ -39,9 +33,9 @@ class _Handler(FileSystemEventHandler):
         self.notify = notify
 
     def on_any_event(self, event):
-        if event.is_directory:
+        if event.is_directory or event.event_type in {"opened", "closed_no_write"}:
             return
-        name = os.path.basename(event.src_path)
+        name = os.path.basename(getattr(event, "dest_path", "") or event.src_path)
         if name == registry.CONTEXT_FILENAME or name.startswith(".") or name.endswith("~"):
             return  # ignore le fichier mémoire + fichiers cachés/temporaires
         self.notify(self.affaire_id)
@@ -60,6 +54,11 @@ class AffaireWatcher:
         self._stop = False
         self._observer.start()
         threading.Thread(target=self._debounce_loop, daemon=True).start()
+
+    def close(self):
+        self._stop = True
+        self._observer.stop()
+        self._observer.join(timeout=3)
 
     def watch(self, affaire_id: str, path: str) -> None:
         if not path or not os.path.isdir(path):
@@ -96,6 +95,6 @@ class AffaireWatcher:
                 try:
                     fut = asyncio.run_coroutine_threadsafe(reindex_affaire(aid), self._loop)
                     report = fut.result(timeout=600)
-                    log.info("resync %s: %s", aid, report)
+                    log.info("Resynchronisation %s, %d échecs", aid, len(report.get("failed", [])))
                 except Exception as e:
                     log.warning("resync %s échouée : %s", aid, e)

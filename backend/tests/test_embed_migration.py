@@ -1,14 +1,13 @@
-"""Integration tests for the embedding-model guard (db._guard_embedding_model).
+"""Vérifie sur PostgreSQL le contrôle du modèle de vectorisation (db._guard_embedding_model).
 
-Mixing vectors from two different embedding models is a SILENT corruption: the
-cosine similarity keeps returning numbers, they just stop meaning anything. This
-guard is the only thing standing between a model swap and a quietly broken
-index, so its behaviour is pinned here against a real PostgreSQL.
+Si l’index mélange des vecteurs de modèles différents, la similarité cosinus
+renvoie encore des nombres, mais ils ne permettent plus de comparer les textes.
+Ces tests vérifient que le serveur détecte les changements de modèle et de dimension.
 
-These tests exercise DESTRUCTIVE paths (the guard drops `chunks`). They must
-never damage the developer's actual index, so each runs inside a transaction
-that is always rolled back — PostgreSQL makes DDL transactional, so even the
-DROP is undone. Skipped automatically when PostgreSQL is unavailable (conftest).
+Le contrôle peut supprimer la table `chunks`. Chaque test annule systématiquement
+sa transaction. PostgreSQL annule aussi les modifications de schéma, y compris
+DROP TABLE. Hors intégration continue, conftest ignore ces tests si PostgreSQL
+est inaccessible.
 """
 
 import contextlib
@@ -20,7 +19,7 @@ import pytest
 
 @contextlib.asynccontextmanager
 async def _sandbox():
-    """A connection whose every change — DDL included — is rolled back."""
+    """Annule toutes les modifications de la connexion, y compris celles du schéma."""
     async with db.pool.connection() as conn:
         await conn.set_autocommit(False)
         try:
@@ -30,7 +29,7 @@ async def _sandbox():
 
 
 async def _seed(conn):
-    """One chunk + one mtime, so a purge is observable."""
+    """Insère un passage et une date de modification pour rendre la purge observable."""
     await conn.execute(
         "INSERT INTO chunks (affaire, source, text, embedding) VALUES (%s, %s, %s, %s::vector)",
         ("guard-test", "f.pdf", "texte", "[" + ",".join(["0.1"] * config.EMBED_DIM) + "]"),
@@ -54,7 +53,7 @@ async def _index_state_count(conn) -> int:
 
 @pytest.mark.usefixtures("db_ready")
 async def test_same_model_preserves_the_index():
-    """The common case: restarting with an unchanged model must NOT purge."""
+    """Un redémarrage avec le même modèle doit conserver l’index."""
     async with _sandbox() as conn:
         await _seed(conn)
         assert await db._guard_embedding_model(conn) is False
@@ -64,20 +63,22 @@ async def test_same_model_preserves_the_index():
 
 @pytest.mark.usefixtures("db_ready")
 async def test_model_change_purges_index_and_state(monkeypatch):
-    """Swapping the model must drop the vectors AND clear the mtimes, so the
-    watcher reindexes everything instead of leaving stale vectors behind."""
+    """Un changement de modèle doit supprimer les vecteurs et les dates de modification.
+
+    Le service de surveillance peut ainsi réindexer tous les fichiers.
+    """
     async with _sandbox() as conn:
         await _seed(conn)
         monkeypatch.setattr(config, "EMBED_MODEL", "some/other-model")
 
         assert await db._guard_embedding_model(conn) is True
-        assert not await _chunks_table_exists(conn)  # dropped; init() recreates it
+        assert not await _chunks_table_exists(conn)  # init() recrée ensuite cette table.
         assert await _index_state_count(conn) == 0
 
 
 @pytest.mark.usefixtures("db_ready")
 async def test_dimension_change_is_also_caught(monkeypatch):
-    """A dimension change is fatal for a vector(N) column — it must drop too."""
+    """Un changement de dimension impose de recréer la table contenant la colonne vector(N)."""
     async with _sandbox() as conn:
         await _seed(conn)
         monkeypatch.setattr(config, "EMBED_DIM", config.EMBED_DIM + 128)
@@ -88,9 +89,10 @@ async def test_dimension_change_is_also_caught(monkeypatch):
 
 @pytest.mark.usefixtures("db_ready")
 async def test_legacy_index_without_recorded_model_is_purged():
-    """Upgrade path: a database predating the guard has vectors but no recorded
-    model. Assuming they match the current model would be exactly the silent
-    corruption this guard exists to prevent — they must be purged."""
+    """Purge les vecteurs des anciennes installations dont le modèle reste inconnu.
+
+    Rien ne garantit que ces vecteurs soient compatibles avec le modèle actuel.
+    """
     async with _sandbox() as conn:
         await _seed(conn)
         await conn.execute("DELETE FROM meta WHERE key IN ('embed_model','embed_dim')")
@@ -101,7 +103,7 @@ async def test_legacy_index_without_recorded_model_is_purged():
 
 @pytest.mark.usefixtures("db_ready")
 async def test_fresh_database_is_not_purged():
-    """A brand-new install has no vectors and no recorded model: nothing to do."""
+    """Une installation neuve sans vecteur ni modèle enregistré ne nécessite aucune purge."""
     async with _sandbox() as conn:
         await conn.execute("DELETE FROM chunks")
         await conn.execute("DELETE FROM meta WHERE key IN ('embed_model','embed_dim')")

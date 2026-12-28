@@ -1,0 +1,15 @@
+{
+    auto_https disable_redirects
+    # Un client qui se connecte par IPv4 peut omettre SNI. Derrière Docker,
+    # l'adresse locale de la socket est celle du conteneur.
+    default_sni {$LAN_IP}
+    skip_install_trust
+    admin off
+}
+
+https://{$LAN_IP} {
+    tls internal
+    reverse_proxy backend:8000 {
+        flush_interval -1
+    }
+}

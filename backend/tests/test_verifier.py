@@ -1,4 +1,4 @@
-"""Unit tests for the verifier's verdict parsing (pure, no I/O)."""
+"""Tests unitaires de lecture des verdicts du vérificateur, sans entrées ni sorties."""
 
 from verifier import parse_verdict
 
@@ -27,7 +27,7 @@ def test_tolerates_code_fences_and_prose():
 
 def test_empty_output_is_fail_safe():
     v = parse_verdict("")
-    assert v["verdict"] == "REVISE"  # never APPROVED
+    assert v["verdict"] == "REVISE"  # Une réponse vide ne doit jamais valoir APPROVED.
     assert v["ok"] is False
 
 
@@ -44,7 +44,7 @@ def test_unknown_verdict_is_fail_safe():
 
 
 def test_approved_with_major_issue_is_downgraded():
-    # the model cannot both approve and flag a major defect
+    # Un défaut majeur signalé par le modèle invalide son approbation.
     raw = (
         '{"verdict":"APPROVED","issues":[{"severity":"critical","claim":"c","problem":"inventé"}]}'
     )

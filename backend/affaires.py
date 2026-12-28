@@ -2,9 +2,8 @@
 Registre des affaires — stocké dans PostgreSQL (tables `affaires` et
 `index_state`).
 
-Une affaire = un dossier du Mac (chemin absolu) surveillé + un ensemble nommé de
-documents indexés. `index_state` mémorise la mtime de chaque fichier déjà
-indexé, ce qui permet une resynchronisation incrémentale.
+Une base documentaire correspond à un dossier surveillé ou à un site importé.
+`index_state` mémorise les dates des fichiers. Les pages des sites sont dans `site_pages`.
 """
 
 import os
@@ -14,6 +13,7 @@ from db import pool
 
 # Nom du fichier de contexte/mémoire déposé dans chaque dossier d'affaire.
 CONTEXT_FILENAME = "local-legal.md"
+_FIELDS = "id, name, path, created_at, site_url, site_synced_at"
 
 
 def _row(r) -> dict:
@@ -22,27 +22,27 @@ def _row(r) -> dict:
         "name": r[1],
         "path": r[2],
         "created_at": r[3].isoformat(timespec="seconds") if r[3] else None,
+        "site_url": r[4],
+        "site_synced_at": r[5].isoformat(timespec="seconds") if r[5] else None,
     }
 
 
 async def list_affaires() -> list[dict]:
     async with pool.connection() as conn:
-        cur = await conn.execute(
-            "SELECT id, name, path, created_at FROM affaires ORDER BY created_at"
-        )
+        cur = await conn.execute(f"SELECT {_FIELDS} FROM affaires ORDER BY created_at")
         return [_row(r) for r in await cur.fetchall()]
 
 
 async def get_affaire(affaire_id: str) -> dict | None:
     async with pool.connection() as conn:
-        cur = await conn.execute(
-            "SELECT id, name, path, created_at FROM affaires WHERE id = %s", (affaire_id,)
-        )
+        cur = await conn.execute(f"SELECT {_FIELDS} FROM affaires WHERE id = %s", (affaire_id,))
         r = await cur.fetchone()
     return _row(r) if r else None
 
 
-async def create_affaire(name: str, path: str | None = None) -> dict:
+async def create_affaire(
+    name: str, path: str | None = None, *, site_url: str | None = None
+) -> dict:
     """Crée une affaire (ou renvoie l'existante si le nom est déjà pris)."""
     name = name.strip()
     if not name:
@@ -50,19 +50,16 @@ async def create_affaire(name: str, path: str | None = None) -> dict:
     abs_path = os.path.abspath(os.path.expanduser(path)) if path else None
     async with pool.connection() as conn:
         cur = await conn.execute(
-            "SELECT id, name, path, created_at FROM affaires WHERE lower(name) = lower(%s)",
+            f"SELECT {_FIELDS} FROM affaires WHERE lower(name) = lower(%s)",
             (name,),
         )
         existing = await cur.fetchone()
         if existing:
             return _row(existing)
         affaire_id = uuid.uuid4().hex[:12]
-        await conn.execute(
-            "INSERT INTO affaires (id, name, path) VALUES (%s, %s, %s)",
-            (affaire_id, name, abs_path),
-        )
         cur = await conn.execute(
-            "SELECT id, name, path, created_at FROM affaires WHERE id = %s", (affaire_id,)
+            f"INSERT INTO affaires (id, name, path, site_url) VALUES (%s, %s, %s, %s) RETURNING {_FIELDS}",
+            (affaire_id, name, abs_path, site_url),
         )
         return _row(await cur.fetchone())
 

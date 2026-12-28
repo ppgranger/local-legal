@@ -1,131 +1,74 @@
-"""
-All configuration in one place.
-
-Every environment variable is read here, once, rather than scattered across
-modules. The defaults assume you're running the backend natively; in a container
-docker-compose overrides what it needs to.
-"""
+"""Configuration commune à l'API native et aux conteneurs."""
 
 import os
+import re
 from pathlib import Path
 
-# --- Models / Ollama --------------------------------------------------------
-# Ollama serves everything, generation and embeddings both. It runs natively
-# because it's the only component that can reach the Metal GPU — Docker Desktop
-# doesn't pass it through.
-OLLAMA_HOST: str = os.environ.get("OLLAMA_HOST", "http://localhost:11434")
-CHAT_MODEL: str = os.environ.get("CHAT_MODEL", "mistral-small3.2")
+import hardware
 
-# --- Embeddings -------------------------------------------------------------
-# The `bge-m3` Ollama tag serves BAAI/bge-m3 (567M params, 8192-token window).
-#
-# Picked over multilingual-e5-base and -large after benchmarking all three on 30
-# questions across 1119 real chunks. Ranking was a tie with e5-large (P@10 off by
-# 0.017 in bge-m3's favour, Wilcoxon p=0.389). The score *scale* is what decided
-# it: a question with no answer in the corpus scores 0.45 here versus 0.82 with
-# either E5 — their contrastive training squashes the range whatever the model
-# size. We need the score to mean something, because the grounding guard has to
-# be able to say "nothing found".
-#
-# Ollama's quantisation costs nothing here: GGUF F16 and fp32 produce the same
-# vectors (median cosine 1.0000, worst 0.9998) and the same top hit 30 times
-# out of 30.
-EMBED_MODEL: str = os.environ.get("EMBED_MODEL", "bge-m3")
-EMBED_DIM: int = int(os.environ.get("EMBED_DIM", "1024"))  # must match the model
-# bge-m3 wants no prefix. E5 models do, and asymmetric ones at that
-# ("query: " / "passage: ") — set these if you switch.
-EMBED_QUERY_PREFIX: str = os.environ.get("EMBED_QUERY_PREFIX", "")
-EMBED_PASSAGE_PREFIX: str = os.environ.get("EMBED_PASSAGE_PREFIX", "")
-# Indexing sends texts to Ollama in batches (/api/embed), several batches at a
-# time. Per-request overhead used to dominate indexing: 5.3 chunks/s one by one
-# against 28.7 in batches of 128, on real chunks. Search only ever embeds one
-# text, so it stays on /api/embeddings, which is faster for a single input
-# (149ms vs 173ms).
-EMBED_BATCH_SIZE: int = int(os.environ.get("EMBED_BATCH_SIZE", "128"))
-EMBED_CONCURRENCY: int = int(os.environ.get("EMBED_CONCURRENCY", "4"))
+OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
+MODEL_CHOICE = os.getenv("CHAT_MODEL") or "auto"
+VERIFY_CHOICE = hardware.verification_choice(os.environ)
+VERIFY_ENABLED = VERIFY_CHOICE is not None
+WEB_SEARCH_ENABLED = os.getenv("WEB_SEARCH_ENABLED", "true").lower() in {"1", "true", "yes"}
+WEB_SITES_ENABLED = os.getenv("WEB_SITES_ENABLED", "true").lower() in {"1", "true", "yes"}
 
-# --- Vector store (PostgreSQL + pgvector) -----------------------------------
-DATABASE_URL: str = os.environ.get(
+
+def model_profile(installed=None) -> dict:
+    return hardware.profile(
+        MODEL_CHOICE, installed=installed, verify_model=VERIFY_CHOICE if VERIFY_ENABLED else None
+    )
+
+
+def apply_profile(profile: dict) -> None:
+    """Synchronise les trois usages du modèle après lecture des tags locaux."""
+    global PROFILE, CHAT_MODEL, NUM_CTX, VERIFY_MODEL, VERIFY_NUM_CTX
+    PROFILE = profile
+    CHAT_MODEL = profile["chat_model"]
+    VERIFY_MODEL = profile["verify_model"]
+    VERIFY_NUM_CTX = profile["verify_num_ctx"]
+    NUM_CTX = profile["num_ctx"]
+
+
+apply_profile(model_profile())
+
+
+def chat_payload(messages: list, *, stream=False, verify=False) -> dict:
+    if verify and not VERIFY_ENABLED:
+        raise ValueError("Vérification désactivée.")
+    model, context = (VERIFY_MODEL, VERIFY_NUM_CTX) if verify else (CHAT_MODEL, NUM_CTX)
+    opts = hardware.chat_options(model, context)
+    opts["options"].update(temperature=0.1, num_predict=min(2048, context // 4))
+    return {"model": model, "messages": messages, "stream": stream, **opts}
+
+
+EMBED_MODEL = os.getenv("EMBED_MODEL", "bge-m3")
+if "cloud" in EMBED_MODEL.lower() or "/" in EMBED_MODEL:
+    raise ValueError("EMBED_MODEL doit désigner un modèle local du registre Ollama.")
+EMBED_DIM = int(os.getenv("EMBED_DIM", "1024"))
+EMBED_QUERY_PREFIX = os.getenv("EMBED_QUERY_PREFIX", "")
+EMBED_PASSAGE_PREFIX = os.getenv("EMBED_PASSAGE_PREFIX", "")
+EMBED_BATCH_SIZE = max(1, int(os.getenv("EMBED_BATCH_SIZE", "32")))
+EMBED_CONCURRENCY = max(1, int(os.getenv("EMBED_CONCURRENCY", "1")))
+
+DATABASE_URL = os.getenv(
     "DATABASE_URL", "postgresql://local_legal:local_legal@localhost:5432/local_legal"
 )
+DATA_DIR = Path(os.getenv("LOCAL_LEGAL_DATA") or Path(__file__).resolve().parents[1] / "data")
+INDEX_ROOT = str(Path(os.getenv("LOCAL_LEGAL_ROOT") or DATA_DIR / "corpus").expanduser().resolve())
+MAX_UPLOAD_MB = max(1, int(os.getenv("MAX_UPLOAD_MB", "50")))
+MAX_HISTORY_MESSAGES = int(os.getenv("MAX_HISTORY_MESSAGES", "20"))
+FTS_CONFIG = os.getenv("FTS_CONFIG", "french")
+if not re.fullmatch(r"[a-z_]+", FTS_CONFIG):
+    raise ValueError("Dictionnaire de recherche invalide.")
+SEARCH_CANDIDATES = int(os.getenv("SEARCH_CANDIDATES", "40"))
+RRF_K = int(os.getenv("RRF_K", "60"))
 
-# --- On-disk state (registry, conversations, index_state) -------------------
-DATA_DIR: Path = Path(
-    os.environ.get("LOCAL_LEGAL_DATA", Path(__file__).resolve().parent.parent / "data")
-)
+VERIFY_MAX_REVISIONS = max(0, min(3, int(os.getenv("VERIFY_MAX_REVISIONS", "1"))))
+WATCH_MODE = os.getenv("WATCH_MODE", "native")
+WATCH_POLL_INTERVAL = max(1.0, float(os.getenv("WATCH_POLL_INTERVAL", "15")))
 
-# Root that case folders must live under. Empty means no restriction, so a case
-# can point at any readable directory. Set it (to the firm's "Cases" folder, say)
-# to stop anyone indexing ~/.ssh or /.
-INDEX_ROOT: str = os.environ.get("LOCAL_LEGAL_ROOT", "").strip()
-
-# --- Indexing / RAG ---------------------------------------------------------
-# How many past messages get replayed into the prompt. Caps context growth on a
-# long conversation.
-MAX_HISTORY_MESSAGES: int = int(os.environ.get("MAX_HISTORY_MESSAGES", "20"))
-
-# --- Hybrid search (lexical + vector) ---------------------------------------
-# PostgreSQL dictionary for the lexical channel; it drives stemming and stop
-# words. "french" turns "prescriptions" into "prescript", so a plural question
-# still finds a singular article. It has to stay the same between indexing (the
-# generated column) and search, or nothing matches any more.
-FTS_CONFIG: str = os.environ.get("FTS_CONFIG", "french")
-# Candidates kept per channel before fusion. Too low and a passage that only one
-# channel ranks well never surfaces; too high and you sort for nothing.
-SEARCH_CANDIDATES: int = int(os.environ.get("SEARCH_CANDIDATES", "40"))
-# Damping constant for reciprocal rank fusion. 60 is the value from the original
-# paper (Cormack et al., 2009). It stops the very top ranks from dominating, so
-# the two channels agreeing counts for more than one isolated first place.
-RRF_K: int = int(os.environ.get("RRF_K", "60"))
-
-# --- Verification pass (a second agent auditing the draft answer) -----------
-# When on, every draft is audited by a separate verifier before it's shown or
-# stored; anything it flags gets revised and audited again.
-VERIFY_ENABLED: bool = os.environ.get("VERIFY_ENABLED", "true").lower() not in (
-    "0",
-    "false",
-    "no",
-)
-# Revise + re-audit rounds before giving up (0 = audit only, never revise).
-VERIFY_MAX_REVISIONS: int = int(os.environ.get("VERIFY_MAX_REVISIONS", "1"))
-# Verifier model. Defaults to the chat model so only one gets loaded.
-VERIFY_MODEL: str = os.environ.get("VERIFY_MODEL", CHAT_MODEL)
-
-
-# --- Légifrance grounding (local-legal-ref, optional) -----------------------
-# Public French law — codes and case law — served by the separate local-legal-ref
-# project over a local REST API. Nothing leaves the machine, and nothing
-# confidential is involved either way since the corpus is public. The two
-# projects run the same embedding model (bge-m3) but keep separate vector
-# stores, and their vectors are never compared: the merge happens at the text
-# level.
-LEGALREF_URL: str = os.environ.get("LEGALREF_URL", "http://host.docker.internal:8001")
-# Search is always hybrid and there is no mode to set, because the catalogue only
-# offers fully indexed sources — a partial index is never queried. The guard sits
-# on selection rather than on search, where it can be checked instead of guessed.
-#
-# The timeout is generous because the first hybrid call loads the reference
-# service's embedding model: 17.3s cold, then 2.5-5.3s warm. At 15s the first
-# search after a restart timed out every time, and a timeout reaches the user as
-# "no extracts" — indistinguishable from a code that had nothing to say.
-LEGALREF_TIMEOUT: float = float(os.environ.get("LEGALREF_TIMEOUT", "45"))
-# The source catalogue only changes when something is reindexed, but the UI polls
-# it constantly to notice whether the service is up. Uncached that's a GROUP BY
-# over a million-plus decisions on every poll.
-LEGALREF_BASES_TTL: float = float(os.environ.get("LEGALREF_BASES_TTL", "60"))
-# Extracts pulled into the context per selected source. Raising it buys very
-# little: measured on 15 questions with a known governing article, the article
-# lands in the top 5 for 12 of them and in the top 20 for 12 as well.
-LEGALREF_LIMIT: int = int(os.environ.get("LEGALREF_LIMIT", "5"))
-
-# --- Watching case folders --------------------------------------------------
-# fsevents (native macOS, instant) | polling (container, periodic rescan)
-WATCH_MODE: str = os.environ.get("WATCH_MODE", "fsevents")
-WATCH_POLL_INTERVAL: float = float(os.environ.get("WATCH_POLL_INTERVAL", "15"))
-
-# --- HTTP -------------------------------------------------------------------
-# The backend serves the frontend, so they share an origin and CORS isn't needed.
-# Only open it up if you want to call the API from somewhere else.
-CORS_ORIGINS: list[str] = [
-    o.strip() for o in os.environ.get("CORS_ORIGINS", "*").split(",") if o.strip()
-]
+ORGANIZATION_NAME = os.getenv("ORGANIZATION_NAME") or "Service documentaire"
+ADMIN_TOKEN = os.getenv("LOCAL_LEGAL_ADMIN_TOKEN", "")
+USER_TOKEN = os.getenv("LOCAL_LEGAL_USER_TOKEN", "")
+COOKIE_SECURE = os.getenv("COOKIE_SECURE", "").lower() in ("1", "true", "yes")

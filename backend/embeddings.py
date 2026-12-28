@@ -1,58 +1,59 @@
-"""
-Local embedding engine (Ollama).
-
-Embeddings are computed by the same native Ollama instance that serves the chat
-model, so they run on the Mac's Metal GPU — Docker Desktop does not expose the
-GPU to containers, so anything running in-process here would be CPU-bound.
-One runtime, one place to manage models, no torch in the image.
-
-The default model is `bge-m3`: multilingual, strong on French legal text, and it
-needs no query/passage prefixes. Prefixes remain configurable so a model that
-does need them (E5 family) can be swapped in without touching this code.
-"""
+"""Encodage local des documents et des requêtes via Ollama /api/embed."""
 
 import asyncio
 
 import config
 import httpx
+import runtime
 
 
-async def _embed_one(text: str, client: httpx.AsyncClient) -> list[float]:
-    """One text, one request (`/api/embeddings`, legacy endpoint).
-
-    Measured faster than the batch endpoint for a SINGLE text (149 ms vs 173 ms
-    median), which is exactly the search path — so the query keeps using it.
-    """
-    resp = await client.post(
-        f"{config.OLLAMA_HOST}/api/embeddings",
-        json={"model": config.EMBED_MODEL, "prompt": text},
+def _usable(vector) -> bool:
+    # La distance cosinus exige un vecteur non nul de la dimension de l’index.
+    # La comparaison avec la borne float32 de pgvector exclut aussi NaN et ±inf.
+    return (
+        isinstance(vector, list)
+        and len(vector) == config.EMBED_DIM
+        and any(vector)
+        and all(type(value) in (float, int) and abs(value) <= 3.402823466e38 for value in vector)
     )
-    resp.raise_for_status()
-    return resp.json()["embedding"]
 
 
 async def _embed_batch(texts: list[str], client: httpx.AsyncClient) -> list[list[float]]:
-    """One request for MANY texts (`/api/embed`, batch endpoint). Order preserved.
+    """Encoder un lot de textes en un appel à `/api/embed`, dans l’ordre d’entrée.
 
-    Ollama embeds the whole batch in a single forward pass, which amortises the
-    per-request overhead that dominated indexing. Measured on real chunks (655
-    characters on average): 5.3 chunks/s one-by-one against 28.7 chunks/s in
-    batches of 128 — indexing was 98.4 % embedding time, so the whole pipeline
-    follows. On 100 000 chunks that is 5.3 hours down to under an hour.
+    Regrouper les passages réduit le nombre de requêtes à Ollama. Lors d’un
+    essai sur des passages de 655 caractères en moyenne, l’encodage représentait
+    98,4 % du temps d’indexation. Le débit est passé de 5,3 passages par seconde
+    en envoi individuel à 28,7 par lots de 128. Ces mesures dépendent du modèle,
+    du matériel et des documents.
     """
+    runtime.require_local(config.EMBED_MODEL, await runtime.models())
     resp = await client.post(
         f"{config.OLLAMA_HOST}/api/embed",
         json={"model": config.EMBED_MODEL, "input": texts},
     )
     resp.raise_for_status()
-    return resp.json()["embeddings"]
+    try:
+        vectors = resp.json()["embeddings"]
+    except (TypeError, ValueError, KeyError) as exc:
+        raise httpx.DecodingError("Réponse du modèle d’indexation illisible.") from exc
+    if (
+        not isinstance(vectors, list)
+        or len(vectors) != len(texts)
+        or not all(_usable(vector) for vector in vectors)
+    ):
+        # Valider chaque lot avant de regrouper les résultats. Un vecteur manquant
+        # décalerait l’association entre les passages et les vecteurs du lot suivant.
+        raise httpx.DecodingError("Lot de vecteurs incomplet ou incompatible avec l’index.")
+    return vectors
 
 
 async def embed_passages(texts: list[str]) -> list[list[float]]:
-    """Embed documents for indexing. Order is preserved.
+    """Encoder les passages pour l’indexation en conservant leur ordre.
 
-    Batches are sent in parallel: the batch amortises per-request overhead, the
-    parallelism keeps the GPU busy while a response travels back.
+    `EMBED_BATCH_SIZE` fixe la taille maximale des lots. `EMBED_CONCURRENCY`
+    limite le nombre d’envois simultanés pour cet appel. `asyncio.gather`
+    restitue les lots dans leur ordre initial, même si les réponses se croisent.
     """
     if not texts:
         return []
@@ -60,7 +61,7 @@ async def embed_passages(texts: list[str]) -> list[list[float]]:
     size = max(1, config.EMBED_BATCH_SIZE)
     lots = [texts[i : i + size] for i in range(0, len(texts), size)]
     sem = asyncio.Semaphore(config.EMBED_CONCURRENCY)
-    async with httpx.AsyncClient(timeout=600) as client:
+    async with httpx.AsyncClient(trust_env=False, timeout=600) as client:
 
         async def one_batch(lot: list[str]) -> list[list[float]]:
             async with sem:
@@ -71,6 +72,6 @@ async def embed_passages(texts: list[str]) -> list[list[float]]:
 
 
 async def embed_query(text: str) -> list[float]:
-    """Embed a search query — single text, single request (cf. _embed_one)."""
-    async with httpx.AsyncClient(timeout=120) as client:
-        return await _embed_one(config.EMBED_QUERY_PREFIX + text, client)
+    """Encoder une requête avec son préfixe de recherche via `/api/embed`."""
+    async with httpx.AsyncClient(trust_env=False, timeout=120) as client:
+        return (await _embed_batch([config.EMBED_QUERY_PREFIX + text], client))[0]

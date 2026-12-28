@@ -1,14 +1,13 @@
-"""Integration tests for hybrid retrieval (rag.search) against a real PostgreSQL.
+"""Tests d’intégration de la recherche hybride (rag.search) sur PostgreSQL.
 
-The point of the lexical channel is a failure the vector channel cannot fix: an
-exact reference (application number, ECLI, article number, proper noun) has no
-semantic neighbourhood, so a dense embedding ranks it near-randomly. These tests
-pin that behaviour by making the correct passage the WORST possible vector match
-— if it still comes first, only the lexical channel can be responsible.
+La recherche vectorielle peut mal classer une référence exacte, par exemple un
+numéro de requête, un identifiant ECLI, un numéro d’article ou un nom propre.
+Le passage attendu reçoit ici la plus faible similarité vectorielle du corpus.
+Seule la recherche lexicale peut donc le placer en tête.
 
-Embeddings are stubbed (no Ollama needed, so CI can run these) and every fixture
-row lives under a dedicated affaire id that is deleted afterwards, so the
-developer's real index is never touched. Skipped when PostgreSQL is unavailable.
+Les vecteurs simulés permettent d’exécuter ces tests sans Ollama. Les passages
+ont un identifiant de base réservé au test et sont supprimés à la fin. Hors
+intégration continue, les tests sont ignorés si PostgreSQL est inaccessible.
 """
 
 import config
@@ -20,9 +19,8 @@ from rag import search
 
 AFFAIRE = "test-hybrid-search"
 
-# Deux directions orthogonales : similarité cosinus 1.0 contre 0.0. Le passage
-# « pertinent lexicalement » est délibérément placé sur la direction opposée à
-# la question, pour qu'aucun classement vectoriel ne puisse le remonter.
+# La similarité cosinus avec la question vaut 1 pour _NEAR et 0 pour _FAR.
+# Le vecteur du passage contenant la référence est orthogonal à celui de la question.
 _NEAR = [1.0] + [0.0] * (config.EMBED_DIM - 1)
 _FAR = [0.0, 1.0] + [0.0] * (config.EMBED_DIM - 2)
 
@@ -31,7 +29,7 @@ def _vec(v):
     return "[" + ",".join(str(x) for x in v) + "]"
 
 
-# (source, texte, embedding)
+# (source, texte, vecteur)
 _FIXTURES = [
     ("brusco.pdf", "Requête no 1466/07 introduite par M. Brusco contre la France.", _FAR),
     ("vo.pdf", "La requête porte sur la protection de la vie prénatale.", _NEAR),
@@ -112,6 +110,7 @@ async def test_score_stays_a_cosine_similarity():
     remonté par le seul canal lexical."""
     hits = await search("1466/07", affaires=[AFFAIRE], top_k=1)
     assert hits[0]["source"] == "brusco.pdf"
+    assert "title" not in hits[0]
     assert hits[0]["score"] == pytest.approx(0.0, abs=1e-6)  # _FAR ⟂ _NEAR
 
 
@@ -121,3 +120,13 @@ async def test_affaire_filter_isolates_the_corpus():
     hits = await search("requête", affaires=[AFFAIRE], top_k=10)
     assert hits
     assert {h["source"] for h in hits} <= {s for s, _, _ in _FIXTURES}
+
+
+async def test_lexical_fallback_limits_access():
+    from rag import lexical_search
+
+    hits = await lexical_search("Brusco", [AFFAIRE])
+    assert len(hits) == 1 and hits[0]["source"] == "brusco.pdf"
+    assert "title" not in hits[0]
+    assert await lexical_search("Brusco", ["absent"]) == []
+    assert await search("Brusco", affaires=[]) == []

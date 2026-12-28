@@ -1,23 +1,18 @@
-"""
-The RAG layer: hybrid search over PostgreSQL + pgvector.
+"""Indexation et recherche hybride dans les bases documentaires de Public AI.
 
-Embeddings are computed locally by Ollama (see embeddings.py), so nothing goes
-out over the network. They live in PostgreSQL through pgvector, behind a cosine
-HNSW index for fast approximate search that scales.
+Ollama calcule les vecteurs en local via `embeddings.py`. PostgreSQL combine
+un index HNSW de pgvector pour la recherche par similarité cosinus et un index
+GIN pour la recherche en texte intégral. Ce second index aide à retrouver les
+références précises, comme un numéro de dossier, une date ou un montant.
 
-The same PostgreSQL also carries the lexical index (tsvector/GIN). Law runs on
-exact identifiers as much as on meaning: a docket number, an ECLI, an article
-number, a date, an amount. Purely semantic search misses all of those, because a
-number has no semantic neighbourhood. The two rankings are merged with reciprocal
-rank fusion, see search().
-
-Each row of `chunks` holds: affaire (case id), source (file), text (the passage),
-page, embedding (vector of config.EMBED_DIM) and tsv (a generated column, the
-lexical index). A search can be narrowed to one or more cases with a plain SQL
-filter.
+Chaque ligne de `chunks` associe un passage (`text`) à sa base (`affaire`),
+à sa source (chemin relatif du fichier ou URL de la page copiée) et à sa page
+pour un PDF. Elle contient aussi le vecteur `embedding` de dimension
+`config.EMBED_DIM` et la colonne `tsv` calculée à partir du texte.
 """
 
 import re
+from contextlib import nullcontext
 
 import config
 import db
@@ -27,14 +22,14 @@ from extract import page_of
 
 
 def _vec(v: list[float]) -> str:
-    """Format a vector for pgvector: a '[...]' literal, cast to ::vector in SQL."""
+    """Sérialiser le vecteur au format `[...]` pour la conversion SQL `::vector`."""
     return "[" + ",".join(str(float(x)) for x in v) + "]"
 
 
 def _window(
     text: str, base: int = 0, chunk_size: int = 800, overlap: int = 150
 ) -> list[tuple[str, int]]:
-    """Sliding window, returning [(chunk, absolute offset in the original text)]."""
+    """Découper par fenêtre glissante et associer à chaque passage sa position absolue."""
     out: list[tuple[str, int]] = []
     start = 0
     n = len(text)
@@ -50,15 +45,15 @@ def _window(
 
 
 def chunk_text(text: str, chunk_size: int = 800, overlap: int = 150) -> list[str]:
-    """Plain sliding window. The fallback when no legal structure is detected."""
+    """Découper le texte par fenêtre glissante sans tenir compte de sa structure."""
     return [c for c, _ in _window(text, 0, chunk_size, overlap)]
 
 
-# Structural markers of a French legal document, at the start of a line: articles,
-# recitals, grounds, reasons, numbered paragraphs, headings.
+# Repérer en début de ligne les titres, paragraphes numérotés et formules
+# usuelles des textes administratifs et juridiques français.
 _BOUNDARY = re.compile(
     r"^(?:"
-    r"#{1,6}\s+"  # markdown headings
+    r"#{1,6}\s+"  # Titres Markdown
     r"|Article\s+(?:premier|\d+)"  # Article 5, Article premier
     r"|ARTICLE\s+\d+"
     r"|Art\.\s*\d+"
@@ -76,7 +71,7 @@ _BOUNDARY = re.compile(
 
 
 def _sections(text: str) -> list[tuple[str, int]]:
-    """Split the text at legal boundaries, returning [(section, offset)]."""
+    """Renvoyer chaque section avec la position de son début dans le texte."""
     starts = [m.start() for m in _BOUNDARY.finditer(text)]
     bounds = sorted(set([0, *starts]))
     secs: list[tuple[str, int]] = []
@@ -90,12 +85,11 @@ def _sections(text: str) -> list[tuple[str, int]]:
 def chunk_document(
     text: str, chunk_size: int = 800, overlap: int = 150, max_section: int = 1200
 ) -> list[tuple[str, int]]:
-    """Structure-aware chunking (article, paragraph, recital), as [(chunk, offset)].
+    """Découper le document en passages en respectant les limites des sections.
 
-    Consecutive small sections are packed together up to roughly chunk_size. A
-    section of reasonable length (<= max_section) is kept whole, so an article is
-    never cut in half. Only oversized blocks fall back to the sliding window. The
-    offset is what lets a citation point back to the right page.
+    Regrouper les petites sections consécutives jusqu’à `chunk_size` caractères.
+    Seuls les blocs dépassant `max_section` sont découpés par fenêtre glissante.
+    La position de chaque passage permet de retrouver la page à citer.
     """
     packed: list[tuple[str, int]] = []
     buf, buf_off = "", None
@@ -120,14 +114,23 @@ def chunk_document(
 
 
 async def delete_source(affaire: str, source: str) -> None:
-    """Drop one file's chunks within a case.
-
-    This is what makes reindexing idempotent: we replace rather than duplicate.
-    """
+    """Retirer de la base indiquée tous les passages d’une source."""
     async with pool.connection() as conn:
         await conn.execute(
             "DELETE FROM chunks WHERE affaire = %s AND source = %s", (affaire, source)
         )
+
+
+def document_segments(text: str, page_offsets: list[int] | None) -> list[tuple[str, int]]:
+    """Éviter qu’un passage attribué à une page contienne du texte de la suivante."""
+    if not page_offsets:
+        return chunk_document(text)
+    ends = [*page_offsets[1:], len(text)]
+    return [
+        (chunk, start + offset)
+        for start, end in zip(page_offsets, ends, strict=True)
+        for chunk, offset in chunk_document(text[start:end])
+    ]
 
 
 async def index_document(
@@ -136,33 +139,51 @@ async def index_document(
     affaire: str,
     page_offsets: list[int] | None = None,
     replace: bool = True,
+    *,
+    connection=None,
+    title: str = "",
 ) -> int:
-    """Chunk, embed and insert one document. Returns the number of chunks.
+    """Découper, encoder et indexer un document. Renvoyer le nombre de passages.
 
-    `page_offsets` (where each page starts) is what attaches a page number to
-    every chunk, so citations can link straight to it.
+    Les positions de début de page dans `page_offsets` permettent de rattacher
+    chaque passage à sa page. Par défaut, la nouvelle version remplace les
+    passages de la même source dans la base. Fournir `connection` pour publier
+    plusieurs documents dans une même transaction.
     """
-    if replace:
-        await delete_source(affaire, source)
-    segments = chunk_document(text)
-    vectors = await embeddings.embed_passages([c for c, _ in segments])
-    rows = [
-        (affaire, source, c, page_of(off, page_offsets), _vec(v))
-        for (c, off), v in zip(segments, vectors, strict=True)
-    ]
-    if rows:
-        async with pool.connection() as conn:
-            async with conn.cursor() as cur:
-                await cur.executemany(
-                    "INSERT INTO chunks (affaire, source, text, page, embedding) "
-                    "VALUES (%s, %s, %s, %s, %s::vector)",
-                    rows,
-                )
-    return len(rows)
+    segments = document_segments(text, page_offsets)
+    if not segments or len(segments) > 25000:
+        raise ValueError("Nombre de passages non pris en charge.")
+    # Un seul lot de vecteurs reste en mémoire.
+    batch_size = min(256, config.EMBED_BATCH_SIZE * config.EMBED_CONCURRENCY)
+    scope = pool.connection() if connection is None else nullcontext(connection)
+    async with scope as conn, conn.cursor() as cur:
+        if replace:
+            await cur.execute(
+                "DELETE FROM chunks WHERE affaire = %s AND source = %s", (affaire, source)
+            )
+        for start in range(0, len(segments), batch_size):
+            batch = segments[start : start + batch_size]
+            # Le titre donne du contexte aux passages éloignés de l'en-tête.
+            # Le passage cité reste le texte original, sans ajout.
+            vectors = await embeddings.embed_passages(
+                [f"{title}\n{chunk}" if title else chunk for chunk, _ in batch]
+            )
+            rows = [
+                (affaire, source, chunk, page_of(offset, page_offsets), _vec(vector))
+                for (chunk, offset), vector in zip(batch, vectors, strict=True)
+            ]
+            await cur.executemany(
+                "INSERT INTO chunks (affaire, source, text, page, embedding) "
+                "VALUES (%s, %s, %s, %s, %s::vector)",
+                rows,
+            )
+    return len(segments)
 
 
-# The hybrid query: two independent rankings merged by reciprocal rank fusion.
-# See search() for the reasoning. The %(name)s placeholders are bound by psycopg.
+# La fusion par rang réciproque (RRF) combine les deux classements indépendants.
+# rank() donne le même poids aux ex æquo pour éviter qu’un ordre arbitraire
+# annule l’avantage d’une meilleure correspondance lexicale.
+# Psycopg lie les paramètres de la forme %(name)s.
 _SEARCH_SQL = """
 WITH q AS (
     SELECT s AS strict,
@@ -171,7 +192,7 @@ WITH q AS (
     FROM websearch_to_tsquery(%(fts)s, %(query)s) AS s
 ),
 vec AS (
-    SELECT id, row_number() OVER (ORDER BY dist) AS rk
+    SELECT id, rank() OVER (ORDER BY dist) AS rk
     FROM (
         SELECT id, embedding <=> %(qv)s::vector AS dist
         FROM chunks {where}
@@ -179,7 +200,7 @@ vec AS (
     ) t
 ),
 lex AS (
-    SELECT id, full_match, row_number() OVER (ORDER BY full_match DESC, rank DESC) AS rk
+    SELECT id, full_match, rank() OVER (ORDER BY full_match DESC, rank DESC) AS rk
     FROM (
         SELECT c.id,
                (c.tsv @@ q.strict) AS full_match,
@@ -187,7 +208,7 @@ lex AS (
                                       ELSE q.relaxed END) AS rank
         FROM chunks c, q
         WHERE c.tsv @@ q.relaxed {and_where}
-        ORDER BY full_match DESC, rank DESC LIMIT %(pool)s
+        ORDER BY full_match DESC, rank DESC, c.id LIMIT %(pool)s
     ) t
 ),
 fused AS (
@@ -197,48 +218,44 @@ fused AS (
     FROM vec FULL OUTER JOIN lex ON vec.id = lex.id
 )
 SELECT c.source, c.affaire, c.text, c.page,
-       1 - (c.embedding <=> %(qv)s::vector) AS score
+       1 - (c.embedding <=> %(qv)s::vector) AS score, p.title
 FROM fused f JOIN chunks c ON c.id = f.id
-ORDER BY f.full_match DESC, f.rrf DESC, score DESC
+LEFT JOIN site_pages p ON p.affaire = c.affaire AND p.url = c.source
+ORDER BY f.full_match DESC, f.rrf DESC, score DESC, c.id
 LIMIT %(top_k)s
 """
 
 
+def _search_hit(source, affaire, text, page, score, title=None) -> dict:
+    hit = {"source": source, "affaire": affaire, "text": text, "page": page, "score": float(score)}
+    if title:
+        hit["title"] = title
+    return hit
+
+
 async def search(query: str, affaires: list[str] | None = None, top_k: int = 5) -> list[dict]:
-    """Hybrid search for the `top_k` most relevant passages, optionally narrowed
-    to a list of cases.
+    """Renvoyer au plus `top_k` passages par recherche hybride.
 
-    Two independent channels, then a merge.
+    `affaires` limite les deux recherches aux bases indiquées. Une liste vide
+    ne renvoie aucun résultat. La valeur `None` autorise toutes les bases.
 
-    The **vector** channel (cosine, HNSW) catches meaning, so rephrasing the
-    question still works. It is blind to exact identifiers though: a docket
-    number, an ECLI, an amount have no semantic neighbourhood.
+    La recherche vectorielle retrouve les reformulations par distance cosinus.
+    La recherche lexicale classe les passages avec `ts_rank_cd`. Elle privilégie
+    la requête complète (`strict`) puis accepte les correspondances partielles
+    en remplaçant les ET par des OU (`relaxed`). Une exclusion explicite, par
+    exemple « salle -concert », désactive cet élargissement.
 
-    The **lexical** channel (tsvector/GIN) catches exact form, in two tiers.
-    Passages containing every term (`strict`) come first; the rest are ranked by
-    ts_rank_cd on a relaxed OR variant. Without that tier a common term would
-    drown out the rare one that actually discriminates. A negation ("-aveu")
-    disables the relaxation: excluding something is an explicit choice by the
-    user, and we take it literally.
+    Les deux scores ont des échelles différentes. La fusion additionne donc
+    `1 / (RRF_K + rang)` pour chaque classement où figure le passage. Les
+    correspondances complètes gardent la priorité sur cette somme pour qu’une
+    référence précise trouvée uniquement dans le texte reste visible.
 
-    The merge is reciprocal rank fusion: sum 1/(k+rank) across channels. We fuse
-    ranks rather than scores, because a cosine distance and a ts_rank_cd do not
-    live on the same scale and no normalisation stays stable from one question to
-    the next. A passage found by both channels therefore outranks one that
-    dominates a single ranking.
-
-    A full match (every term present) is promoted above the fusion, however. That
-    corrects a known weakness of RRF: a passage seen by only one channel gets
-    diluted, which is exactly what happens to an exact identifier, absent from the
-    vector channel by construction. Measured on the corpus, this tier almost never
-    fires on a natural-language question, since function words prevent "every term
-    present", and does fire on a search by reference, which is precisely the case
-    it targets. Inside the tier the ordering is still RRF, so meaning decides.
-
-    `score` stays the cosine similarity, even for a passage surfaced by the
-    lexical channel alone. It is interpretable and comparable across queries,
-    unlike the RRF score, which is only an ordinal.
+    Le champ `score` renvoyé indique la similarité cosinus, y compris pour un
+    passage trouvé par la seule recherche lexicale. Il sert à départager les
+    ex æquo après la fusion.
     """
+    if affaires == []:
+        return []
     qv = _vec(await embeddings.embed_query(query))
     where = "WHERE affaire = ANY(%(affaires)s)" if affaires else ""
     and_where = "AND c.affaire = ANY(%(affaires)s)" if affaires else ""
@@ -253,32 +270,52 @@ async def search(query: str, affaires: list[str] | None = None, top_k: int = 5) 
     }
     sql = _SEARCH_SQL.format(where=where, and_where=and_where)
     async with pool.connection() as conn:
-        # When filtering by case, HNSW would otherwise fetch the global top-k and
-        # only then filter, which can miss passages belonging to the case.
-        # pgvector 0.8+ can widen the search until enough survive the filter.
+        # Le filtrage par base peut éliminer une partie des candidats HNSW.
+        # Depuis pgvector 0.8, le parcours itératif permet d’en chercher davantage.
         if affaires and db.HNSW_ITERATIVE_SCAN:
             await conn.execute("SET LOCAL hnsw.iterative_scan = 'relaxed_order'")
         cur = await conn.execute(sql, params)
         rows = await cur.fetchall()
-    return [
-        {"source": r[0], "affaire": r[1], "text": r[2], "page": r[3], "score": float(r[4])}
-        for r in rows
-    ]
+    return [_search_hit(*row) for row in rows]
 
 
 async def delete_affaire_points(affaire: str) -> None:
-    """Drop every chunk of a case, when the case itself is deleted."""
+    """Supprimer tous les passages d’une base lors de son retrait."""
     async with pool.connection() as conn:
         await conn.execute("DELETE FROM chunks WHERE affaire = %s", (affaire,))
 
 
-async def affaire_stats(affaire: str) -> dict:
-    """Count a case's documents (distinct sources) and chunks."""
+async def affaire_stats(ids: list[str]) -> dict[str, dict]:
+    """Une seule requête pour le tableau de bord, sans charger tous les noms de fichiers."""
+    if not ids:
+        return {}
     async with pool.connection() as conn:
         cur = await conn.execute(
-            "SELECT source, COUNT(*) FROM chunks WHERE affaire = %s GROUP BY source",
-            (affaire,),
+            "SELECT affaire, count(DISTINCT source), count(*) FROM chunks "
+            "WHERE affaire = ANY(%s) GROUP BY affaire",
+            (ids,),
         )
-        rows = await cur.fetchall()
-    files = sorted(r[0] for r in rows)
-    return {"documents": len(files), "chunks": sum(r[1] for r in rows), "files": files}
+        return {
+            aid: {"documents": docs, "chunks": chunks} for aid, docs, chunks in await cur.fetchall()
+        }
+
+
+async def lexical_search(query: str, affaires: list[str], top_k: int = 8) -> list[dict]:
+    """Recherche PostgreSQL autonome si le calcul de vecteurs est indisponible."""
+    if not affaires:
+        return []
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            """
+            WITH q AS (
+                SELECT websearch_to_tsquery(%s::regconfig, %s) AS terms
+            )
+            SELECT c.source, c.affaire, c.text, c.page, ts_rank_cd(c.tsv, q.terms) AS score, p.title
+            FROM chunks c CROSS JOIN q
+            LEFT JOIN site_pages p ON p.affaire = c.affaire AND p.url = c.source
+            WHERE c.affaire = ANY(%s) AND c.tsv @@ q.terms
+            ORDER BY score DESC, c.id LIMIT %s
+            """,
+            (config.FTS_CONFIG, query, affaires, top_k),
+        )
+        return [_search_hit(*row) for row in await cur.fetchall()]

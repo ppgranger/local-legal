@@ -19,7 +19,7 @@ def test_long_text_is_split_within_size():
 def test_consecutive_chunks_overlap():
     text = "".join(str(i % 10) for i in range(2000))
     chunks = chunk_text(text, chunk_size=800, overlap=150)
-    # la fin d'un chunk recouvre le début du suivant sur `overlap` caractères
+    # Le paramètre overlap fixe le nombre de caractères partagés entre deux passages.
     assert chunks[0][-150:] == chunks[1][:150]
 
 
@@ -30,7 +30,7 @@ def test_chunk_document_returns_text_and_offsets():
     text = "Article 1\nLe locataire paie le loyer.\nArticle 2\nLe bailleur entretient."
     out = chunk_document(text)
     assert out and all(isinstance(c, str) and isinstance(off, int) for c, off in out)
-    # les offsets pointent bien dans le texte d'origine
+    # Chaque position de départ doit se trouver dans le texte d’origine.
     for _c, off in out:
         assert 0 <= off < len(text)
 
@@ -42,7 +42,7 @@ def test_chunk_document_splits_on_articles():
     out = chunk_document(a1 + "\n" + a2)
     joined = " ".join(c for c, _ in out)
     assert "Article 1" in joined and "Article 2" in joined
-    # aucun chunk ne mélange les deux articles (frontière respectée)
+    # Aucun passage ne doit réunir les deux articles.
     assert not any("Article 1" in c and "Article 2" in c for c, _ in out)
 
 
@@ -57,3 +57,9 @@ def test_chunk_document_fallback_plain_text():
     out = chunk_document("a" * 3000)
     assert len(out) > 1
     assert all(c for c, _ in out)
+
+
+def test_chunks_always_belong_to_one_page():
+    from rag import document_segments
+
+    assert document_segments("Page 1\n\n\n\nPage 3", [0, 8, 10]) == [("Page 1", 0), ("Page 3", 10)]

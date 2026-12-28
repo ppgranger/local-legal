@@ -1,27 +1,22 @@
-# Python
+# Python et tests
 __pycache__/
 *.py[cod]
 .venv/
-backend/.venv/
-
-# Tests / lint
 .pytest_cache/
 .ruff_cache/
+test-results/
+playwright-report/
 
-# État runtime (généré) — le corpus d'exemple data/corpus/ reste versionné
-/data/affaires.json
-/data/conversations/
-/data/index_state/
-/data/qdrant/
-
-# note de contexte générée pour le corpus d'exemple
-/data/corpus/local-legal.md
-
-# Secrets locaux
+# Ne jamais versionner les documents, les comptes ou les sauvegardes.
+/data/*
+!/data/corpus/
+/data/corpus/*
+!/data/corpus/.gitkeep
+/backups/
 .env
+/.env.*.tmp
+/local-legal-ca.crt
 
-# Réglages d'outillage propres à la machine (contiennent des chemins absolus)
+# Outils locaux
 /.claude/
-
-# Divers
 .DS_Store

@@ -1,5 +1,5 @@
 """
-Helpers purs autour du chat (aucune I/O) — testables sans base ni Ollama.
+Fonctions de traitement des échanges, testables sans base de données ni Ollama.
 """
 
 import re
@@ -58,38 +58,11 @@ def sanitize_history(history: list[dict], max_messages: int) -> list[dict]:
 
 
 def missing_context_warning(has_passages: bool, has_selection: bool = True) -> str | None:
-    """Garde-fou n°1 (avant génération) : la réponse ne s'appuiera sur aucun extrait.
-
-    Deux situations bien distinctes, qu'il serait trompeur de confondre :
-
-    - RIEN N'A ÉTÉ SÉLECTIONNÉ → aucune recherche n'a même été lancée. La réponse
-      vient du modèle seul. Le grounding est un acte EXPLICITE : sans sélection,
-      on ne fouille pas « tout le corpus », car cela mélangerait les pièces de
-      dossiers — donc de clients — sans rapport, et laisserait croire à une
-      réponse documentée. L'utilisateur doit savoir qu'il est en mode brut.
-    - QUELQUE CHOSE A ÉTÉ SÉLECTIONNÉ, MAIS RIEN N'A ÉTÉ TROUVÉ → la recherche a
-      bien eu lieu et n'a rien remonté (question hors dossier, référentiel arrêté…).
-
-    NB : on n'utilise volontairement PAS de seuil de similarité. Avec bge-m3
-    l'écart pertinent/hors-sujet est net (mesuré sur le corpus réel : ~0.65
-    contre ~0.40), mais le score absolu dépend trop de la formulation de la
-    question pour qu'un seuil fixe soit fiable — il laisserait passer du bruit
-    sur une question vague et couperait du pertinent sur une question précise.
-    Ce sont l'absence d'extrait (ici), le garde-fou « réponse non citée » et la
-    vérification adversariale qui jouent ce rôle de filtre.
-    """
     if has_passages:
         return None
     if not has_selection:
-        return (
-            "Aucune source sélectionnée : cette réponse provient du modèle seul, sans "
-            "aucun appui documentaire. Cochez une affaire ou une base Légifrance dans "
-            "le panneau de gauche pour l'étayer."
-        )
-    return (
-        "Aucun extrait pertinent trouvé dans les sources sélectionnées : la réponse "
-        "ne s'appuie pas sur le dossier et doit être vérifiée avec prudence."
-    )
+        return "Sélectionnez une base documentaire. La réponse du modèle seul est désactivée."
+    return "Aucun extrait trouvé. Vérifiez l’indexation ou sélectionnez une autre base."
 
 
 def uncited_answer_warning(answer: str, source_names: list[str]) -> str | None:
@@ -107,6 +80,6 @@ def uncited_answer_warning(answer: str, source_names: list[str]) -> str | None:
         if n in a or n.rsplit(".", 1)[0] in a:
             return None
     return (
-        "La réponse ne cite explicitement aucune pièce du dossier : vérifiez "
+        "La réponse ne cite aucun document. Vérifiez "
         "qu'elle est bien étayée par les sources listées ci-dessous."
     )
