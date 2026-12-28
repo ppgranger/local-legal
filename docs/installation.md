@@ -93,6 +93,8 @@ Le pilote répond alors sur [http://127.0.0.1:8001](http://127.0.0.1:8001). Le n
 4. Cliquez sur **Créer la base**. Avec **Fichiers**, sélectionnez les pièces dans la fenêtre qui s’ouvre puis cliquez sur **Importer**. Avec **Dossier serveur**, l’indexation démarre en arrière-plan.
 5. Vérifiez l’état d’indexation dans **Documents**. Notez l’identifiant de la base pour attribuer les droits de consultation.
 
+[<img src="screenshots/nouvelle-base.png" width="520" alt="Création de la base Urbanisme avec Fichiers sélectionné. Les autres choix sont Dossier serveur et Site internet.">](screenshots/nouvelle-base.png)
+
 Ne diffusez ni le fichier `.env`, ni les sorties détaillées de `docker compose config` ou `docker inspect`, qui peuvent contenir les secrets. Public AI conserve les noms techniques des variables `LOCAL_LEGAL_*` afin de rester compatible avec les installations antérieures.
 
 ### Synchroniser les dossiers
@@ -106,7 +108,7 @@ Dans **Bases documentaires**, cliquez sur **Synchroniser** pour lancer ce contr�
 ### Indexer un site internet ou une rubrique
 
 1. Avec le rôle **Administrateur**, ouvrez **Bases documentaires** → **Nouvelle base** → **Site internet**.
-2. Saisissez un nom et une URL HTTPS publique. Pour le site de la ville de Châtillon, indiquez `https://www.ville-chatillon.fr/`. Un chemin comme `/vos-services/` restreint le parcours à cette rubrique. Utilisez l’adresse finale, avec un nom de domaine public sur le port 443, sans identifiants, paramètres ni fragment (`#…`).
+2. Saisissez un nom et une URL HTTPS publique. Pour tester l’indexation sur la [fiche de la Ville de Paris consacrée aux crèches](https://www.paris.fr/pages/petite-enfance-les-demarches-217), utilisez `https://www.paris.fr/pages/petite-enfance-les-demarches-217`. L’adresse `https://www.paris.fr/` étendrait le parcours à tout le site. Utilisez l’adresse finale, avec un nom de domaine public sur le port 443, sans identifiants, paramètres ni fragment (`#…`).
 3. Cliquez sur **Créer la base**. Le compteur indique la progression du premier import. Tant que la synchronisation est en cours, la copie peut être partielle.
 4. Dès que les premières pages apparaissent dans **Pages**, cliquez sur **Interroger** et laissez **Web** désactivé. Les réponses utilisent la copie locale. Ouvrez le titre cité pour consulter la page d’origine dans votre navigateur.
 

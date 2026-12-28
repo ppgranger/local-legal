@@ -16,6 +16,8 @@ Pour essayer Public AI, téléchargez le [règlement fictif de réservation des 
 
 Ouvrez l’adresse communiquée par votre service informatique. Sur la machine qui héberge l’installation, l’adresse par défaut est [http://127.0.0.1:8000](http://127.0.0.1:8000). Saisissez votre **Clé d’accès** puis cliquez sur **Se connecter**. Votre rôle apparaît en bas du panneau latéral. Sur un petit écran, ouvrez d’abord le menu en haut à gauche.
 
+[![Écran de connexion de l’instance « Paris · Démonstration ». Le lien « Où trouver ma clé d’accès ? » figure sous le bouton Se connecter.](docs/screenshots/connexion.png)](docs/screenshots/connexion.png)
+
 | Rôle | Actions disponibles |
 | --- | --- |
 | **Lecteur** | Consulter les bases autorisées, lire les documents et les notes, rechercher des passages, joindre un fichier à une question et gérer ses conversations. |
@@ -29,6 +31,17 @@ Lors de la première installation, les clés générales se trouvent dans le fic
 2. Cliquez sur **Joindre** (le trombone sur mobile) ou déposez un seul fichier sur le champ de saisie. Pour essayer, utilisez [reservation_salles.md](examples/reservation_salles.md). Vérifiez son nom et la mention **Ce fil uniquement**. Le transfert commence à l’envoi de la question.
 3. Si le champ est vide, **Résumer** prépare une demande de synthèse que vous pouvez modifier. Sinon, saisissez directement votre question. Cliquez sur **Envoyer**.
 4. Après la réponse, la pièce reste sélectionnée. La croix la retire de la prochaine question. Cliquez à nouveau sur **Joindre** pour la remplacer ou sur son nom dans un message du même fil pour la réutiliser.
+
+[![Le règlement est prêt à être envoyé. Le bouton Résumer et la croix de retrait figurent à droite du nom du fichier.](docs/screenshots/piece-jointe.png)](docs/screenshots/piece-jointe.png)
+
+<details>
+<summary>Voir où joindre un fichier sur mobile</summary>
+
+Le trombone se trouve en bas à gauche du champ de saisie. La flèche bleue à droite envoie la question avec la pièce jointe.
+
+[<img src="docs/screenshots/mobile.png" width="360" alt="Sur mobile, le règlement joint apparaît au-dessus de la question sur la capacité de la salle.">](docs/screenshots/mobile.png)
+
+</details>
 
 Le serveur accepte les [mêmes formats que pour les imports](#formats-et-limites), jusqu’à 50 Mio par défaut et deux millions de caractères extraits. Un avertissement signale quand le modèle ne reçoit qu’une partie du document. Vous pouvez alors cibler une rubrique ou une page du PDF en demandant par exemple « Quelles échéances figurent à la page 12 ? ».
 
@@ -76,9 +89,15 @@ Les pages d’une base portent la mention **Copie locale**. Les recherches ponct
 
 Si la vérification est désactivée, aucune mention de contrôle n’apparaît. Une réponse approuvée peut rester incomplète. Pour une décision individuelle, faites valider les éléments par le service compétent.
 
+**Exemple de réponse à vérifier.** Dans le [tableau des équipements](examples/recette-salles/equipement.csv), la ligne « Tilleuls » indique trois micros. Pour le vidéoprojecteur et la boucle auditive, « Oui » confirme leur présence sans préciser les quantités. Si le nombre d’appareils est important pour votre événement, demandez-le au gestionnaire de la salle.
+
+[![Le contrôle signale que le nombre de vidéoprojecteurs annoncé dans la réponse n’est pas justifié. L’extrait du tableau permet de le vérifier.](docs/screenshots/verification.png)](docs/screenshots/verification.png)
+
 ### Retrouver seulement un passage
 
 Dans **Rechercher un extrait**, sélectionnez les bases, saisissez quelques mots ou une question, puis cliquez sur **Rechercher**. Cette vue affiche jusqu’à 12 passages des bases sélectionnées. Elle permet de retrouver une référence comme `LILAS-742` dans les [pièces de recette](#recette-sur-mac). Les pièces jointes à un fil restent en dehors de cette recherche.
+
+[![La recherche « Nombre de micros et vidéoprojecteur » dans la base Équipements affiche directement les lignes Tilleuls et Parc du fichier CSV.](docs/screenshots/recherche.png)](docs/screenshots/recherche.png)
 
 Le bouton **Conversation** ramène à la rédaction. Les deux vues partagent la sélection de bases. Si vous la modifiez pendant la recherche, retrouvez votre ancien fil dans **Historique**.
 
@@ -108,6 +127,8 @@ L’accusé de réception confirme le transfert. Attendez la fin de l’indexati
 2. Si un fichier reste **Non indexé**, vérifiez son [format et sa taille](#formats-et-limites) et la lisibilité du texte. Dans la fiche de la base, cliquez sur **Synchroniser** pour relancer le traitement des fichiers nouveaux, modifiés ou en échec.
 3. Contrôlez un passage connu dans **Rechercher un extrait**. Pour vérifier les droits, ouvrez une fenêtre de navigation privée avec une clé lecteur autorisée sur la base. **Nouvelle base** et **Importer** doivent être absents.
 
+[<img src="docs/screenshots/documents.png" width="744" alt="Dans Salles municipales, les fichiers cles.pdf et reservation_salles.md portent tous deux la mention Indexé.">](docs/screenshots/documents.png)
+
 ### Formats et limites
 
 La taille maximale par défaut est de 50 Mio par fichier, affichée « 50 Mo » dans l’interface. L’administrateur peut la régler avec `MAX_UPLOAD_MB`. Pour les imports et les pièces jointes, le nom complet avec extension est limité à 240 octets en UTF-8. Évitez les noms commençant par `.` ou `~$`, les barres obliques et les deux-points. Le nom `local-legal.md` est réservé à la note de contexte.
@@ -131,7 +152,9 @@ Avant de retirer une base, exportez les conversations à conserver. **Retirer de
 
 ## Ajouter un site internet comme base documentaire
 
-Pour consulter régulièrement les démarches de Châtillon, créez une base **Site internet** avec `https://www.ville-chatillon.fr/`. Utilisez l’adresse HTTPS finale, sans identifiant ni paramètres. Une adresse de rubrique permet de réduire le périmètre. Dans **Pages**, filtrez par titre ou par adresse et vérifiez les pages indexées.
+Pour essayer cette fonction, créez une base **Site internet** nommée « Crèches à Paris ». Copiez l’adresse de la page [Demander une place en crèche](https://www.paris.fr/pages/petite-enfance-les-demarches-217) de la Ville de Paris dans le champ d’adresse.
+
+Utilisez l’adresse HTTPS finale, sans identifiant ni paramètres. En partant d’une page précise, vous limitez le périmètre de la recherche. Dans **Pages**, filtrez par titre ou par adresse et vérifiez les pages indexées.
 
 Vous pouvez interroger les premières pages pendant l’import. La mention **Copie partielle** indique que la première synchronisation complète n’a pas encore abouti. La fiche affiche ensuite la date de la dernière réussite. Si une mise à jour échoue, la copie précédente reste disponible. La synchronisation est prévue toutes les 24 heures. **Synchroniser** permet d’anticiper cette échéance quand aucune opération n’est en cours et que les imports sont autorisés.
 
@@ -143,8 +166,10 @@ Cliquez sur **Web**, saisissez une requête publique distincte de votre question
 
 | Valeur du champ Web | Traitement |
 | --- | --- |
-| `site:www.ville-chatillon.fr` ou une adresse HTTPS seule | Le serveur consulte directement le site ou la rubrique et classe localement les extraits de 30 pages HTML au maximum. |
-| `inscription crèche site:ville-chatillon.fr` | DuckDuckGo reçoit le contenu du champ Web, filtre compris. L’application exploite les extraits de recherche. |
+| `site:www.paris.fr` ou une adresse HTTPS seule | Le serveur consulte directement le site ou la rubrique et classe localement les extraits de 30 pages HTML au maximum. |
+| `inscription crèche site:www.paris.fr` | DuckDuckGo reçoit le contenu du champ Web, filtre compris. L’application exploite les extraits de recherche. |
+
+[<img src="docs/screenshots/web.png" width="520" alt="Avec site:www.paris.fr, la fenêtre Recherche Web annonce une consultation directe en HTTPS avant le clic sur Ajouter à cette question.">](docs/screenshots/web.png)
 
 N’inscrivez aucune donnée personnelle ou confidentielle dans le champ Web. La question principale, les documents et l’historique restent sur le serveur. En cas d’échec, l’application signale le problème et conserve les éventuels passages des bases locales. Elle ne bascule pas automatiquement vers une autre recherche publique.
 

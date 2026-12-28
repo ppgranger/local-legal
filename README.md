@@ -6,6 +6,10 @@ Public AI permet aux agents de retrouver un passage, de comparer des procédures
 
 [Guide d’utilisation](README.fr.md) · [Installation](docs/installation.md) · [Mise à jour](docs/installation.md#mettre-à-jour-une-installation) · [Modèles et temps de réponse](docs/modeles.md) · [API HTTP](docs/api.md) · [Développement et tests](docs/developpement.md)
 
+[![Public AI indique quand rendre les clés et affiche le passage de la page 2 du PDF qui précise le délai.](docs/screenshots/sources.png)](docs/screenshots/sources.png)
+
+*Quand faut-il rendre les clés ? L’agent peut vérifier le délai dans l’extrait affiché ou ouvrir la [page 2 du PDF](examples/recette-salles/cles.pdf#page=2). Les captures « Paris · Démonstration » utilisent des documents fictifs.*
+
 **Le serveur est déjà installé dans votre service ?** Ouvrez l’adresse fournie par votre service informatique, puis [connectez-vous avec votre clé](README.fr.md#se-connecter). Vous pouvez [analyser un fichier dans une conversation](README.fr.md#joindre-un-document-à-une-conversation) ou [interroger les bases de votre service](README.fr.md#interroger-une-base) depuis votre navigateur.
 
 ## Essayer Public AI
@@ -26,7 +30,11 @@ L’option `--with-prerequisites` aide à installer les prérequis sur les [syst
 
 Sur le serveur, ouvrez [Public AI](http://127.0.0.1:8000). Pour la première connexion, utilisez la valeur de `LOCAL_LEGAL_USER_TOKEN` (lecteur) ou de `LOCAL_LEGAL_ADMIN_TOKEN` (administrateur) dans le fichier privé `.env`, sans les guillemets.
 
-Cliquez sur **Nouvelle conversation** → **Joindre** et choisissez [reservation_salles.md](examples/reservation_salles.md). Pour limiter la réponse à cette [pièce jointe](README.fr.md#joindre-un-document-à-une-conversation), vérifiez qu’aucune base n’est cochée et laissez **Web** désactivé. Envoyez cette question.
+Cliquez sur **Nouvelle conversation** → **Joindre** et choisissez [reservation_salles.md](examples/reservation_salles.md). Pour limiter la réponse à cette [pièce jointe](README.fr.md#joindre-un-document-à-une-conversation), vérifiez qu’aucune base n’est cochée et laissez **Web** désactivé.
+
+[![Le règlement porte la mention « Ce fil uniquement ». Les boutons Joindre, Choisir les bases et Web se trouvent sous la question.](docs/screenshots/joindre.png)](docs/screenshots/joindre.png)
+
+Envoyez cette question.
 
 > Pour 65 personnes assises, quelle salle convient et quand faut-il déposer la demande ? Citez le document.
 
@@ -39,6 +47,10 @@ Avec une clé d’administration, ajoutez le fichier à une base documentaire po
 1. Ouvrez **Bases documentaires** → **Nouvelle base**. Nommez-la « Démonstration », gardez **Fichiers** sélectionné et cliquez sur **Créer la base**.
 2. Dans la fenêtre d’import, choisissez le même fichier puis cliquez sur **Importer**. Dans **Documents**, vérifiez que le fichier est indiqué comme **Indexé**.
 3. Cliquez sur **Interroger** et posez la question ci-dessus. Vous pouvez maintenant ouvrir l’original depuis les sources de la réponse.
+
+Dans l’exemple ci-dessous, l’administrateur a regroupé le règlement et le PDF dans **Salles municipales**. Le tableau du matériel se trouve dans **Équipements**.
+
+[![Les deux bases documentaires et leurs commandes Interroger, Documents, Contexte, Importer et Synchroniser.](docs/screenshots/bases.png)](docs/screenshots/bases.png)
 
 Sur Mac, la [recette automatisée](README.fr.md#recette-sur-mac) vérifie également un tableau CSV et un PDF numérisé.
 

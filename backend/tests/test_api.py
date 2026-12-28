@@ -313,8 +313,8 @@ async def test_site_only_reads_the_same_public_pages_for_different_private_quest
 ):
     await login(client, READER)
     monkeypatch.setattr(config, "WEB_SITES_ENABLED", True)
-    host = "www.ville-chatillon.fr"
-    room = "/vos-services/vivre-a-chatillon/reserver-une-salle-municipale-a-chatillon/"
+    host = "www.paris.fr"
+    room = "/pages/reserver-une-salle-municipale/"
     html = {
         "/": f'<nav><a href="/bus/">Bus</a><a href="{room}">Salles</a></nav><main>Accueil</main>',
         "/bus/": "<title>Transport</title><main>Horaires des bus le dimanche.</main>",

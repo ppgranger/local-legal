@@ -211,12 +211,10 @@ def test_document_library(browser: Browser, mobile: bool):
         page.locator("#input").fill("Question interne à ne pas transmettre")
         page.locator("#web-toggle").click()
         expect(page.locator("#web-query")).to_be_empty()
-        page.locator("#web-query").fill("site:www.ville-chatillon.fr")
+        page.locator("#web-query").fill("site:www.paris.fr")
         expect(page.locator("#web-destination")).to_contain_text("HTTPS")
         page.locator("#web-form [type=submit]").click()
-        expect(page.locator("#web-terms")).to_have_text(
-            "Lecture directe · site:www.ville-chatillon.fr"
-        )
+        expect(page.locator("#web-terms")).to_have_text("Lecture directe · site:www.paris.fr")
         expect(page.locator("#guide")).not_to_contain_text("DuckDuckGo")
         page.locator("#web-toggle").click()
         page.locator("#web-query").fill("horaires publics")

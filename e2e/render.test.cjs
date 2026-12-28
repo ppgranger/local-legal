@@ -26,8 +26,8 @@ test('La pièce jointe reste distincte des bases et son nom ne crée ni lien ni 
 });
 
 test('Un filtre site ou une adresse HTTPS seuls indiquent la lecture directe et respectent sa désactivation', () => {
-  for (const terms of ['site:www.ville-chatillon.fr', ' SITE:exemple.fr/demarches/ ',
-    'https://www.ville-chatillon.fr/', ' HTTPS://exemple.fr/demarches/ ']) {
+  for (const terms of ['site:www.paris.fr', ' SITE:exemple.fr/demarches/ ',
+    'https://www.paris.fr/', ' HTTPS://exemple.fr/demarches/ ']) {
     const direct = render.webDestination(terms, true);
     assert.equal(direct.label, 'Lecture directe');
     assert.equal(direct.blocked, false);
