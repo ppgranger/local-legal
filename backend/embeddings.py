@@ -2,24 +2,30 @@
 
 import asyncio
 
-import config
 import httpx
+
+import config
 import runtime
 
 
-def _usable(vector) -> bool:
+def _usable(vector: object) -> bool:
     # La distance cosinus exige un vecteur non nul de la dimension de l’index.
     # La comparaison avec la borne float32 de pgvector exclut aussi NaN et ±inf.
     return (
         isinstance(vector, list)
         and len(vector) == config.EMBED_DIM
         and any(vector)
-        and all(type(value) in (float, int) and abs(value) <= 3.402823466e38 for value in vector)
+        and all(
+            type(value) in (float, int) and abs(value) <= 3.402823466e38
+            for value in vector
+        )
     )
 
 
-async def _embed_batch(texts: list[str], client: httpx.AsyncClient) -> list[list[float]]:
-    """Encoder un lot de textes en un appel à `/api/embed`, dans l’ordre d’entrée.
+async def _embed_batch(
+    texts: list[str], client: httpx.AsyncClient
+) -> list[list[float]]:
+    """Encode un lot de textes dans l’ordre d’entrée.
 
     Regrouper les passages réduit le nombre de requêtes à Ollama. Lors d’un
     essai sur des passages de 655 caractères en moyenne, l’encodage représentait
@@ -36,15 +42,18 @@ async def _embed_batch(texts: list[str], client: httpx.AsyncClient) -> list[list
     try:
         vectors = resp.json()["embeddings"]
     except (TypeError, ValueError, KeyError) as exc:
-        raise httpx.DecodingError("Réponse du modèle d’indexation illisible.") from exc
+        raise httpx.DecodingError(
+            "Réponse du modèle d’indexation illisible."
+        ) from exc
     if (
         not isinstance(vectors, list)
         or len(vectors) != len(texts)
         or not all(_usable(vector) for vector in vectors)
     ):
-        # Valider chaque lot avant de regrouper les résultats. Un vecteur manquant
-        # décalerait l’association entre les passages et les vecteurs du lot suivant.
-        raise httpx.DecodingError("Lot de vecteurs incomplet ou incompatible avec l’index.")
+        # Un vecteur manquant décalerait les passages des lots suivants.
+        raise httpx.DecodingError(
+            "Lot de vecteurs incomplet ou incompatible avec l’index."
+        )
     return vectors
 
 
@@ -74,4 +83,5 @@ async def embed_passages(texts: list[str]) -> list[list[float]]:
 async def embed_query(text: str) -> list[float]:
     """Encoder une requête avec son préfixe de recherche via `/api/embed`."""
     async with httpx.AsyncClient(trust_env=False, timeout=120) as client:
-        return (await _embed_batch([config.EMBED_QUERY_PREFIX + text], client))[0]
+        inputs = [config.EMBED_QUERY_PREFIX + text]
+        return (await _embed_batch(inputs, client))[0]

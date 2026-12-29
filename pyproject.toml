@@ -11,14 +11,41 @@ asyncio_default_test_loop_scope = "session"
 addopts = "--strict-markers --strict-config"
 
 [tool.ruff]
-line-length = 100
+line-length = 80
 target-version = "py312"
+src = ["backend", "deploy", "e2e", "."]
 extend-exclude = ["backend/.venv"]
 
+[tool.ruff.per-file-target-version]
+"deploy/*.py" = "py39"
+"backend/hardware.py" = "py39"
+"backend/ingest.py" = "py39"
+"e2e/recette.py" = "py39"
+"e2e/check_deployment.py" = "py39"
+"e2e/acceptance_client.py" = "py39"
+
 [tool.ruff.lint]
-# E et F activent pycodestyle et Pyflakes, I trie les imports, UP modernise le code, B active Bugbear.
-select = ["E", "F", "I", "UP", "B"]
-ignore = ["E501"]  # Le formateur gère la longueur des lignes sans bloquer les contrôles.
+select = ["E", "F", "I", "UP", "B", "D", "ANN", "C901"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.per-file-ignores]
+# Les scénarios nommés décrivent le résultat attendu. Leurs fixtures et
+# doublures de test sont fournies à l’exécution.
+"**/test_*.py" = ["D101", "D102", "D103", "D107", "ANN"]
+
+[tool.ruff.lint.isort]
+force-single-line = true
+single-line-exclusions = ["typing", "collections.abc"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
+
+[tool.mypy]
+strict = true
+exclude = ['(^|/)(tests/|test_[^/]+\.py$|\.venv/)']
+
+[[tool.mypy.overrides]]
+module = "pytesseract.*"
+follow_untyped_imports = true

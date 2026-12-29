@@ -11,126 +11,37 @@ pour un PDF. Elle contient aussi le vecteur `embedding` de dimension
 `config.EMBED_DIM` et la colonne `tsv` calculée à partir du texte.
 """
 
-import re
-from contextlib import nullcontext
+import contextlib
+
+import psycopg
 
 import config
 import db
 import embeddings
-from db import pool
-from extract import page_of
+import extract
+import passages
+
+pool = db.pool
 
 
 def _vec(v: list[float]) -> str:
-    """Sérialiser le vecteur au format `[...]` pour la conversion SQL `::vector`."""
+    """Sérialise le vecteur au format attendu par PostgreSQL."""
     return "[" + ",".join(str(float(x)) for x in v) + "]"
 
 
-def _window(
-    text: str, base: int = 0, chunk_size: int = 800, overlap: int = 150
-) -> list[tuple[str, int]]:
-    """Découper par fenêtre glissante et associer à chaque passage sa position absolue."""
-    out: list[tuple[str, int]] = []
-    start = 0
-    n = len(text)
-    while start < n:
-        end = start + chunk_size
-        piece = text[start:end].strip()
-        if piece:
-            out.append((piece, base + start))
-        if end >= n:
-            break
-        start = end - overlap
-    return out
-
-
-def chunk_text(text: str, chunk_size: int = 800, overlap: int = 150) -> list[str]:
-    """Découper le texte par fenêtre glissante sans tenir compte de sa structure."""
-    return [c for c, _ in _window(text, 0, chunk_size, overlap)]
-
-
-# Repérer en début de ligne les titres, paragraphes numérotés et formules
-# usuelles des textes administratifs et juridiques français.
-_BOUNDARY = re.compile(
-    r"^(?:"
-    r"#{1,6}\s+"  # Titres Markdown
-    r"|Article\s+(?:premier|\d+)"  # Article 5, Article premier
-    r"|ARTICLE\s+\d+"
-    r"|Art\.\s*\d+"
-    r"|§\s*\d+"  # § 12
-    r"|Consid[ée]rant\b"  # "Considérant que…"
-    r"|(?:Mais\s+)?[Aa]ttendu\s+qu[e']"  # Attendu que / Mais attendu qu'
-    r"|Sur\s+le(?:s)?\s+\w+"  # "Sur le premier moyen…"
-    r"|PAR\s+CES\s+MOTIFS"
-    r"|D[ÉE]CIDE\b"
-    r"|\d{1,3}[.)]\s"  # 1.  / 12)
-    r"|[IVXLC]{1,4}[.)]\s"  # I.  / IV)
-    r")",
-    re.MULTILINE,
-)
-
-
-def _sections(text: str) -> list[tuple[str, int]]:
-    """Renvoyer chaque section avec la position de son début dans le texte."""
-    starts = [m.start() for m in _BOUNDARY.finditer(text)]
-    bounds = sorted(set([0, *starts]))
-    secs: list[tuple[str, int]] = []
-    for i, s in enumerate(bounds):
-        e = bounds[i + 1] if i + 1 < len(bounds) else len(text)
-        if text[s:e].strip():
-            secs.append((text[s:e], s))
-    return secs
-
-
-def chunk_document(
-    text: str, chunk_size: int = 800, overlap: int = 150, max_section: int = 1200
-) -> list[tuple[str, int]]:
-    """Découper le document en passages en respectant les limites des sections.
-
-    Regrouper les petites sections consécutives jusqu’à `chunk_size` caractères.
-    Seuls les blocs dépassant `max_section` sont découpés par fenêtre glissante.
-    La position de chaque passage permet de retrouver la page à citer.
-    """
-    packed: list[tuple[str, int]] = []
-    buf, buf_off = "", None
-    for sec, off in _sections(text):
-        if buf_off is None:
-            buf, buf_off = sec, off
-        elif len(buf) + len(sec) <= chunk_size:
-            buf += sec
-        else:
-            packed.append((buf, buf_off))
-            buf, buf_off = sec, off
-    if buf_off is not None and buf.strip():
-        packed.append((buf, buf_off))
-
-    out: list[tuple[str, int]] = []
-    for block, off in packed:
-        if len(block) <= max_section:
-            out.append((block.strip(), off))
-        else:
-            out.extend(_window(block, off, chunk_size, overlap))
-    return out
+# L’API historique reste disponible pour les traitements par lots.
+chunk_text = passages.chunk_text
+chunk_document = passages.chunk_document
+document_segments = passages.document_segments
 
 
 async def delete_source(affaire: str, source: str) -> None:
     """Retirer de la base indiquée tous les passages d’une source."""
     async with pool.connection() as conn:
         await conn.execute(
-            "DELETE FROM chunks WHERE affaire = %s AND source = %s", (affaire, source)
+            "DELETE FROM chunks WHERE affaire = %s AND source = %s",
+            (affaire, source),
         )
-
-
-def document_segments(text: str, page_offsets: list[int] | None) -> list[tuple[str, int]]:
-    """Éviter qu’un passage attribué à une page contienne du texte de la suivante."""
-    if not page_offsets:
-        return chunk_document(text)
-    ends = [*page_offsets[1:], len(text)]
-    return [
-        (chunk, start + offset)
-        for start, end in zip(page_offsets, ends, strict=True)
-        for chunk, offset in chunk_document(text[start:end])
-    ]
 
 
 async def index_document(
@@ -140,26 +51,41 @@ async def index_document(
     page_offsets: list[int] | None = None,
     replace: bool = True,
     *,
-    connection=None,
+    connection: psycopg.AsyncConnection | None = None,
     title: str = "",
 ) -> int:
-    """Découper, encoder et indexer un document. Renvoyer le nombre de passages.
+    """Encode et indexe un document par lots de passages.
 
-    Les positions de début de page dans `page_offsets` permettent de rattacher
-    chaque passage à sa page. Par défaut, la nouvelle version remplace les
-    passages de la même source dans la base. Fournir `connection` pour publier
-    plusieurs documents dans une même transaction.
+    Args:
+        text: Texte extrait de la pièce.
+        source: Chemin relatif ou adresse de la page copiée.
+        affaire: Identifiant de la base documentaire.
+        page_offsets: Positions initiales des pages, si la pièce est paginée.
+        replace: Retire les passages précédents de la même source.
+        connection: Connexion partagée pour publier un lot atomiquement.
+        title: Contexte ajouté lors du calcul du vecteur uniquement.
+
+    Returns:
+        Nombre de passages effectivement indexés.
+
+    Raises:
+        ValueError: Le document est vide ou dépasse la limite de passages.
     """
     segments = document_segments(text, page_offsets)
     if not segments or len(segments) > 25000:
         raise ValueError("Nombre de passages non pris en charge.")
     # Un seul lot de vecteurs reste en mémoire.
     batch_size = min(256, config.EMBED_BATCH_SIZE * config.EMBED_CONCURRENCY)
-    scope = pool.connection() if connection is None else nullcontext(connection)
+    scope = (
+        pool.connection()
+        if connection is None
+        else contextlib.nullcontext(connection)
+    )
     async with scope as conn, conn.cursor() as cur:
         if replace:
             await cur.execute(
-                "DELETE FROM chunks WHERE affaire = %s AND source = %s", (affaire, source)
+                "DELETE FROM chunks WHERE affaire = %s AND source = %s",
+                (affaire, source),
             )
         for start in range(0, len(segments), batch_size):
             batch = segments[start : start + batch_size]
@@ -169,7 +95,13 @@ async def index_document(
                 [f"{title}\n{chunk}" if title else chunk for chunk, _ in batch]
             )
             rows = [
-                (affaire, source, chunk, page_of(offset, page_offsets), _vec(vector))
+                (
+                    affaire,
+                    source,
+                    chunk,
+                    extract.page_of(offset, page_offsets),
+                    _vec(vector),
+                )
                 for (chunk, offset), vector in zip(batch, vectors, strict=True)
             ]
             await cur.executemany(
@@ -200,7 +132,8 @@ vec AS (
     ) t
 ),
 lex AS (
-    SELECT id, full_match, rank() OVER (ORDER BY full_match DESC, rank DESC) AS rk
+    SELECT id, full_match,
+           rank() OVER (ORDER BY full_match DESC, rank DESC) AS rk
     FROM (
         SELECT c.id,
                (c.tsv @@ q.strict) AS full_match,
@@ -214,7 +147,8 @@ lex AS (
 fused AS (
     SELECT COALESCE(vec.id, lex.id) AS id,
            COALESCE(lex.full_match, false) AS full_match,
-           COALESCE(1.0 / (%(k)s + vec.rk), 0) + COALESCE(1.0 / (%(k)s + lex.rk), 0) AS rrf
+           COALESCE(1.0 / (%(k)s + vec.rk), 0) +
+           COALESCE(1.0 / (%(k)s + lex.rk), 0) AS rrf
     FROM vec FULL OUTER JOIN lex ON vec.id = lex.id
 )
 SELECT c.source, c.affaire, c.text, c.page,
@@ -226,18 +160,30 @@ LIMIT %(top_k)s
 """
 
 
-def _search_hit(source, affaire, text, page, score, title=None) -> dict:
-    hit = {"source": source, "affaire": affaire, "text": text, "page": page, "score": float(score)}
+def _search_hit(
+    source: str,
+    affaire: str,
+    text: str,
+    page: int | None,
+    score: float,
+    title: str | None = None,
+) -> passages.SearchHit:
+    hit: passages.SearchHit = {
+        "source": source,
+        "affaire": affaire,
+        "text": text,
+        "page": page,
+        "score": float(score),
+    }
     if title:
         hit["title"] = title
     return hit
 
 
-async def search(query: str, affaires: list[str] | None = None, top_k: int = 5) -> list[dict]:
-    """Renvoyer au plus `top_k` passages par recherche hybride.
-
-    `affaires` limite les deux recherches aux bases indiquées. Une liste vide
-    ne renvoie aucun résultat. La valeur `None` autorise toutes les bases.
+async def search(
+    query: str, affaires: list[str] | None = None, top_k: int = 5
+) -> list[passages.SearchHit]:
+    """Recherche des passages par similarité et correspondance lexicale.
 
     La recherche vectorielle retrouve les reformulations par distance cosinus.
     La recherche lexicale classe les passages avec `ts_rank_cd`. Elle privilégie
@@ -250,9 +196,16 @@ async def search(query: str, affaires: list[str] | None = None, top_k: int = 5) 
     correspondances complètes gardent la priorité sur cette somme pour qu’une
     référence précise trouvée uniquement dans le texte reste visible.
 
-    Le champ `score` renvoyé indique la similarité cosinus, y compris pour un
-    passage trouvé par la seule recherche lexicale. Il sert à départager les
-    ex æquo après la fusion.
+    Args:
+        query: Question à rechercher par les deux méthodes.
+        affaires: Bases autorisées. Une liste vide ne renvoie rien.
+            La valeur None recherche dans toutes les bases.
+        top_k: Nombre maximal de passages à retourner.
+
+    Returns:
+        Passages classés. Le champ score indique la similarité cosinus,
+        y compris pour un passage trouvé par la seule recherche lexicale.
+        Il sert à départager les ex æquo après la fusion.
     """
     if affaires == []:
         return []
@@ -271,9 +224,11 @@ async def search(query: str, affaires: list[str] | None = None, top_k: int = 5) 
     sql = _SEARCH_SQL.format(where=where, and_where=and_where)
     async with pool.connection() as conn:
         # Le filtrage par base peut éliminer une partie des candidats HNSW.
-        # Depuis pgvector 0.8, le parcours itératif permet d’en chercher davantage.
+        # Depuis pgvector 0.8, le parcours itératif complète ce lot.
         if affaires and db.HNSW_ITERATIVE_SCAN:
-            await conn.execute("SET LOCAL hnsw.iterative_scan = 'relaxed_order'")
+            await conn.execute(
+                "SET LOCAL hnsw.iterative_scan = 'relaxed_order'"
+            )
         cur = await conn.execute(sql, params)
         rows = await cur.fetchall()
     return [_search_hit(*row) for row in rows]
@@ -285,8 +240,8 @@ async def delete_affaire_points(affaire: str) -> None:
         await conn.execute("DELETE FROM chunks WHERE affaire = %s", (affaire,))
 
 
-async def affaire_stats(ids: list[str]) -> dict[str, dict]:
-    """Une seule requête pour le tableau de bord, sans charger tous les noms de fichiers."""
+async def affaire_stats(ids: list[str]) -> dict[str, dict[str, int]]:
+    """Compte les pièces et passages en une seule requête."""
     if not ids:
         return {}
     async with pool.connection() as conn:
@@ -296,12 +251,15 @@ async def affaire_stats(ids: list[str]) -> dict[str, dict]:
             (ids,),
         )
         return {
-            aid: {"documents": docs, "chunks": chunks} for aid, docs, chunks in await cur.fetchall()
+            aid: {"documents": docs, "chunks": chunks}
+            for aid, docs, chunks in await cur.fetchall()
         }
 
 
-async def lexical_search(query: str, affaires: list[str], top_k: int = 8) -> list[dict]:
-    """Recherche PostgreSQL autonome si le calcul de vecteurs est indisponible."""
+async def lexical_search(
+    query: str, affaires: list[str], top_k: int = 8
+) -> list[passages.SearchHit]:
+    """Recherche lexicale de secours si les vecteurs sont indisponibles."""
     if not affaires:
         return []
     async with pool.connection() as conn:
@@ -310,9 +268,11 @@ async def lexical_search(query: str, affaires: list[str], top_k: int = 8) -> lis
             WITH q AS (
                 SELECT websearch_to_tsquery(%s::regconfig, %s) AS terms
             )
-            SELECT c.source, c.affaire, c.text, c.page, ts_rank_cd(c.tsv, q.terms) AS score, p.title
+            SELECT c.source, c.affaire, c.text, c.page,
+                   ts_rank_cd(c.tsv, q.terms) AS score, p.title
             FROM chunks c CROSS JOIN q
-            LEFT JOIN site_pages p ON p.affaire = c.affaire AND p.url = c.source
+            LEFT JOIN site_pages p
+              ON p.affaire = c.affaire AND p.url = c.source
             WHERE c.affaire = ANY(%s) AND c.tsv @@ q.terms
             ORDER BY score DESC, c.id LIMIT %s
             """,

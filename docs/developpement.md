@@ -8,29 +8,38 @@ L’installation standard passe par Docker Compose et les lanceurs de la racine.
 
 | Sujet | Fichiers à consulter |
 | --- | --- |
-| Interface et rendu des références | [Structure HTML](../backend/frontend/index.html), [interactions](../backend/frontend/app.js), [rendu](../backend/frontend/render.js), [styles](../backend/frontend/styles.css) |
-| Serveur et sessions | [API FastAPI](../backend/app.py), [sessions](../backend/auth.py), [mots de passe](../backend/credentials.py), [clés nominatives](../backend/accounts.py) |
-| Comptes, groupes et journal | [Console](../backend/frontend/admin.js), [contrat des requêtes](../backend/directory.py), [transactions et calcul des droits](../backend/directory_store.py) |
-| Documents personnels | [Interface](../backend/frontend/personal.js), [routes](../backend/personal.py), [stockage et quotas](../backend/personal_store.py) |
+| Interface et rendu des références | [Structure HTML](../backend/frontend/index.html), [navigation](../backend/frontend/app.js), [modules de l’interface](../backend/frontend/AGENTS.md), [rendu](../backend/frontend/render.js), [styles](../backend/frontend/styles.css) |
+| Serveur et sessions | [API FastAPI](../backend/app.py), [filtrage HTTP](../backend/http_middleware.py), [connexion](../backend/auth.py), [sessions](../backend/sessions.py), [mots de passe](../backend/credentials.py), [clés nominatives](../backend/accounts.py) |
+| Comptes, groupes et journal | [Console](../backend/frontend/admin.js), [contrat des requêtes](../backend/directory.py), [transactions](../backend/directory_service.py), [calcul des droits](../backend/directory_store.py) |
+| Documents personnels | [Interface](../backend/frontend/personal.js), [routes](../backend/personal.py), [quotas et copies](../backend/personal_library.py), [stockage](../backend/personal_store.py) |
 | Application et démo | [Requêtes HTTP](../backend/frontend/api.js), [simulation locale](../demo/transport.js), [générateur](../demo/build.py), [tests de la démo](../demo/test_pages.py) |
+| Bases et habilitations | [Routes](../backend/base_api.py), [registre et surveillance](../backend/catalog.py), [sélection autorisée](../backend/base_access.py), [planification](../backend/indexing_jobs.py) |
 | Fichiers et reconnaissance de texte | [Accès au corpus](../backend/corpus.py), [extraction](../backend/extract.py), [surveillance](../backend/watcher.py) |
 | Pièces jointes aux conversations | [Lecture et sélection des passages](../backend/attachments.py), [stockage par fil](../backend/conversations.py), [tests d’envoi et de réutilisation](../backend/tests/test_chat_attachments.py) |
 | Sites publics | [Parcours](../backend/sitecrawl.py), [copie locale](../backend/siteindex.py), [classement des pages](../backend/sitesearch.py), [recherche ponctuelle par mots-clés](../backend/websearch.py) |
-| Recherche et persistance | [Schéma et migrations](../backend/db.py), [indexation](../backend/indexer.py), [vecteurs](../backend/embeddings.py), [recherche hybride](../backend/rag.py), [historique](../backend/conversations.py) |
-| Réponse et contrôle | [Conversation et flux](../backend/assistant.py), [vérification et corrections](../backend/verifier.py), [appels aux modèles locaux](../backend/runtime.py) |
-| Installation et configuration | [Lanceur](../deploy/manage.py), [stockage](../deploy/storage.py), [profils matériels](../backend/hardware.py), [configuration du service](../backend/config.py), [services Docker](../docker-compose.yml) |
+| Recherche et persistance | [Connexions](../backend/db.py), [schéma](../backend/database_schema.py), [reprise JSON](../backend/legacy_import.py), [indexation](../backend/indexer.py), [vecteurs](../backend/embeddings.py), [recherche hybride](../backend/rag.py), [historique](../backend/conversations.py) |
+| Réponse et contrôle | [Requêtes](../backend/assistant.py), [construction du contexte](../backend/chat_prompt.py), [déroulement du tour](../backend/chat_flow.py), [sources](../backend/chat_sources.py), [vérification et corrections](../backend/verifier.py), [appels aux modèles locaux](../backend/runtime.py) |
+| Installation et configuration | [Lanceur](../deploy/manage.py), [guide des modules](../deploy/AGENTS.md), [stockage](../deploy/storage.py), [profils matériels](../backend/hardware.py), [configuration du service](../backend/config.py), [services Docker](../docker-compose.yml) |
 
 Le nom `affaires` désigne les bases documentaires dans le code, la base de données et l’API. Le serveur FastAPI expose les fichiers statiques et les routes HTTP sur la même origine. Le conteneur lance un seul processus pour partager en mémoire les sessions et les tâches de surveillance.
 
 ## Conception et style Python
 
-Pour évaluer les principes SOLID, suivez une modification de bout en bout. Par exemple, changer la règle de cumul des groupes concerne le calcul des droits dans `directory_store.py`. Le serveur relit ces droits à chaque requête. La vue d’administration en donne un aperçu, sans pouvoir autoriser une opération. Vérifiez le retrait d’une base avec une session déjà ouverte.
+Les décisions de conception se vérifient en suivant un changement concret. Ces points de contrôle s’appuient sur les cinq principes SOLID.
 
-Les routes valident les requêtes. Les modules de stockage reçoivent une connexion et les opérations liées partagent une transaction. Le calcul des mots de passe s’exécute hors de la boucle réseau. Dans le navigateur, la démo conserve les mêmes écrans et remplace les appels au serveur par une simulation en mémoire.
+| Principe | Où le vérifier |
+| --- | --- |
+| Responsabilité unique | La route `personal.py` traite le dépôt HTTP. `personal_library.py` applique les quotas. `personal_store.py` écrit l’original et son texte. Une modification du quota ne doit pas changer la lecture du fichier. |
+| Ouverture à l’extension | Le flux de réponse reçoit ses opérations de recherche et de rédaction. Un nouveau fournisseur doit pouvoir fournir des extraits conformes à [chat_types.py](../backend/chat_types.py) sans réécrire la boucle de contrôle. |
+| Substitution | La [publication des pages](../backend/tests/test_site_publication.py) doit conserver la dernière copie complète quand la nouvelle collecte échoue. La même règle vaut avec un stockage de test et avec [PostgreSQL](../backend/tests/test_siteindex.py). |
+| Séparation des interfaces | Dans `catalog.py`, le registre fournit les fiches et les extraits. L’observateur n’a besoin que de `register` et `unregister`. |
+| Inversion des dépendances | `create_app` assemble le registre, le planificateur et les services. Le [test du flux](../backend/tests/test_chat_flow.py) remplace la recherche, la génération et le contrôle sans démarrer Ollama. |
 
-Cette séparation reste partielle. Des routes utilisent directement le pool PostgreSQL. Dans `assistant.py`, la préparation du contexte, la génération et le contrôle de réponse restent étroitement liés. Pour les faire évoluer, isolez d’abord le comportement visé avec un test de flux.
+Les [règles du dépôt](../pyproject.toml) reprennent des conventions du [guide Python de Google](https://google.github.io/styleguide/pyguide.html). Ruff formate à 80 colonnes, vérifie les imports, les annotations et la convention Google des docstrings. Le plafond de complexité cyclomatique de 10 par fonction est un choix du projet. Les noms des scénarios de test peuvent décrire le résultat attendu à la place d’une docstring. Ruff ne rend pas les annotations obligatoires dans les fichiers `test_*.py`.
 
-Le [guide Python de Google](https://google.github.io/styleguide/pyguide.html) sert de référence pour les nouveaux modules. La CI contrôle les annotations, les docstrings selon la convention Google et la limite de 80 colonnes sur les fichiers indiqués ci-dessous. Le formateur général reste configuré à 100 colonnes. Les contrôles automatiques ne couvrent ni tout le guide ni la conception des modules.
+La CI exécute mypy en mode strict sur le serveur, les lanceurs, les scripts de recette et le générateur de démo. Les scénarios de test sont exécutés séparément. La seconde commande mypy résout les imports des lanceurs depuis la racine du dépôt. Le serveur charge ses modules depuis `backend/`. Pour `pytesseract`, mypy examine les sources de la bibliothèque, qui ne fournit pas de déclarations de types complètes.
+
+En revue, vérifiez aussi la clarté des noms, la pertinence des interfaces, le sens des annotations et les effets de bord. Décrivez dans les docstrings les contraintes que la signature ne précise pas. En cas de retrait de droits, vérifiez notamment la disparition du titre du fil avec une session déjà ouverte.
 
 ## Préparer un environnement isolé
 
@@ -79,26 +88,26 @@ Le port 1 simule un moteur indisponible. Les tests de rédaction et de contrôle
 ```bash
 ruff check backend deploy e2e demo
 ruff format --check backend deploy e2e demo
-ruff check --select E501,D,ANN --line-length 80 \
-  backend/auth.py backend/credentials.py backend/directory{,_store}.py \
-  backend/personal{,_store}.py demo/build.py
+python -m mypy backend demo/build.py
+python -m mypy --explicit-package-bases deploy e2e
 python -m pytest -ra
 python -m unittest discover -s deploy
 for file in backend/frontend/*.js demo/*.js; do node --check "$file"; done
-node --test e2e/render.test.cjs
+node --test e2e/*.test.cjs
 ```
 
-`pytest` cible [les tests du serveur](../backend/tests) par défaut. Si PostgreSQL est inaccessible en local, les tests qui en dépendent sont ignorés. Consultez le bilan des tests ignorés. Utilisez `CI=true python -m pytest -ra` pour faire échouer la suite si la base est absente. Les tests de [gestion de l’installation](../deploy) s’exécutent séparément avec `unittest`. Les [tests du rendu](../e2e/render.test.cjs) utilisent Node.js, sans serveur.
+`pytest` cible [les tests du serveur](../backend/tests) par défaut. Si PostgreSQL est inaccessible en local, les tests qui en dépendent sont ignorés. Consultez le bilan des tests ignorés. Utilisez `CI=true python -m pytest -ra` pour faire échouer la suite si la base est absente. Les tests de [gestion de l’installation](../deploy) s’exécutent séparément avec `unittest`. Les [tests du rendu](../e2e/render.test.cjs) et [du flux de réponse](../e2e/stream.test.cjs) utilisent Node.js, sans serveur.
 
 | Modification | Contrôle ciblé |
 | --- | --- |
+| Dépendances au démarrage et injection dans le flux de réponse | `python -m pytest -q backend/tests/test_architecture.py backend/tests/test_chat_flow.py` |
 | Documentation, liens et liste des routes HTTP | `python -m pytest -q backend/tests/test_documentation.py` |
 | Authentification, groupes et documents privés | `python -m pytest -q backend/tests/test_directory.py backend/tests/test_personal.py` |
 | Démonstration GitHub Pages | Après installation de Chromium, `python demo/build.py` puis `python -m pytest -q demo/test_pages.py`. Voir le [guide de la démo](../demo/README.md). |
-| Sources, rôles, sondes HTTP ou conversations | `python -m pytest -ra backend/tests/test_api.py backend/tests/test_conversations.py` |
+| Sources, rôles, sondes HTTP ou conversations | `python -m pytest -ra backend/tests/test_api*.py backend/tests/test_sessions.py backend/tests/test_conversations.py` |
 | Envoi, réutilisation et suppression des pièces jointes | `python -m pytest -ra backend/tests/test_chat_attachments.py backend/tests/test_conversations.py` |
 | Parcours et copie d’un site | `python -m pytest -ra backend/tests/test_sitecrawl.py backend/tests/test_siteindex.py backend/tests/test_sitesync.py backend/tests/test_sitesearch.py` |
-| Génération, contrôle et corrections | `python -m pytest -ra backend/tests/test_model_calls.py backend/tests/test_verifier.py backend/tests/test_verifier_web.py` |
+| Génération, contrôle et corrections | `python -m pytest -ra backend/tests/test_chat_flow.py backend/tests/test_model_calls.py backend/tests/test_verifier.py backend/tests/test_verifier_web.py` |
 | Choix du modèle sur la machine | `python backend/hardware.py --json` puis `python backend/hardware.py --cpu-only --ram-limit-gib 12` |
 
 ### Interface sur ordinateur et mobile

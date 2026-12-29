@@ -4,13 +4,13 @@ import contextlib
 from collections.abc import AsyncIterator
 from typing import Annotated, Literal
 
-import credentials
-import db
-import directory_store
 import email_validator
 import fastapi
 import pydantic
-from psycopg import errors
+
+import credentials
+import directory_service
+import directory_store
 
 router = fastapi.APIRouter()
 Id = Annotated[str, pydantic.Field(pattern=r"^[a-zA-Z0-9._-]{1,64}$")]
@@ -130,49 +130,51 @@ admin = fastapi.APIRouter(
 )
 
 
+def _directory(request: fastapi.Request) -> directory_service.Directory:
+    service: directory_service.Directory = request.app.state.directory
+    return service
+
+
 @contextlib.asynccontextmanager
 async def _write(
     request: fastapi.Request,
 ) -> AsyncIterator[directory_store.Editor]:
-    """Ouvre la transaction de gestion et traduit ses erreurs pour le client."""
-    actor = request.state.user
+    """Traduit les refus d’écriture de l’annuaire en réponses HTTP."""
     try:
-        async with db.pool.connection() as conn:
-            name = actor.email or "Clé d’administration"
-            editor = directory_store.Editor(conn, name)
-            if not await editor.lock_admin(actor.user_id, actor.version):
-                raise fastapi.HTTPException(401, "Session révoquée.")
+        async with _directory(request).edit(request.state.user) as editor:
             yield editor
+    except directory_service.RevokedError as error:
+        raise fastapi.HTTPException(401, "Session révoquée.") from error
     except directory_store.NotFoundError as error:
         raise fastapi.HTTPException(404, str(error)) from error
-    except errors.UniqueViolation as error:
-        if error.diag.constraint_name == "directory_group_name":
-            message = "Un groupe porte déjà ce nom."
-        else:
-            message = "Cette adresse électronique est déjà utilisée."
-        raise fastapi.HTTPException(409, message) from error
-    except errors.ForeignKeyViolation as error:
+    except directory_service.ConflictError as error:
+        raise fastapi.HTTPException(409, str(error)) from error
+    except directory_service.InvalidAccessError as error:
         raise fastapi.HTTPException(
             400, "Compte, groupe ou base introuvable. Actualisez la liste."
         ) from error
 
 
 @admin.get("/audit")
-async def audit() -> dict:
+async def audit(
+    request: fastapi.Request,
+) -> dict[str, list[directory_store.Row]]:
     """Renvoie les dernières actions d’administration."""
-    async with db.pool.connection() as conn:
-        return {"events": await directory_store.events(conn)}
+    return {"events": await _directory(request).events()}
 
 
 @admin.get("/users")
-async def users() -> dict:
+async def users(
+    request: fastapi.Request,
+) -> dict[str, list[directory_store.Row]]:
     """Liste les utilisateurs avec leurs habilitations directes."""
-    async with db.pool.connection() as conn:
-        return {"users": await directory_store.users(conn)}
+    return {"users": await _directory(request).users()}
 
 
 @admin.post("/users", status_code=201)
-async def create_user(request: fastapi.Request, data: CreateUser) -> dict:
+async def create_user(
+    request: fastapi.Request, data: CreateUser
+) -> directory_store.Row:
     """Crée le compte sans transmettre le mot de passe au stockage."""
     digest = await credentials.hash_password(data.password.get_secret_value())
     profile = data.model_dump(exclude={"password"})
@@ -181,7 +183,9 @@ async def create_user(request: fastapi.Request, data: CreateUser) -> dict:
 
 
 @admin.put("/users/{uid}")
-async def update_user(uid: Id, request: fastapi.Request, data: User) -> dict:
+async def update_user(
+    uid: Id, request: fastapi.Request, data: User
+) -> directory_store.Row:
     """Remplace une fiche, sans permettre de se retirer l’administration."""
     own_account = request.state.user.user_id == uid
     if own_account and (not data.active or data.role != "admin"):
@@ -194,7 +198,7 @@ async def update_user(uid: Id, request: fastapi.Request, data: User) -> dict:
 
 
 @admin.delete("/users/{uid}")
-async def delete_user(uid: Id, request: fastapi.Request) -> dict:
+async def delete_user(uid: Id, request: fastapi.Request) -> dict[str, bool]:
     """Supprime le compte d’un autre utilisateur et ses données privées."""
     if request.state.user.user_id == uid:
         raise fastapi.HTTPException(
@@ -207,7 +211,7 @@ async def delete_user(uid: Id, request: fastapi.Request) -> dict:
 
 
 @admin.post("/users/{uid}/revoke")
-async def revoke(uid: Id, request: fastapi.Request) -> dict:
+async def revoke(uid: Id, request: fastapi.Request) -> dict[str, bool]:
     """Déconnecte le compte de tous les postes."""
     async with _write(request) as editor:
         await editor.revoke(uid)
@@ -219,7 +223,7 @@ async def reset_password(
     uid: Id,
     request: fastapi.Request,
     data: ResetPassword,
-) -> dict:
+) -> dict[str, bool]:
     """Attribue un nouveau mot de passe à un autre compte."""
     if request.state.user.user_id == uid:
         raise fastapi.HTTPException(
@@ -236,7 +240,7 @@ async def reset_password(
 async def change_password(
     request: fastapi.Request,
     data: ChangePassword,
-) -> dict:
+) -> dict[str, bool]:
     """Change le mot de passe de l’utilisateur connecté."""
     actor = request.state.user
     if not actor.user_id:
@@ -260,28 +264,33 @@ async def change_password(
 
 
 @admin.get("/groups")
-async def groups() -> dict:
+async def groups(
+    request: fastapi.Request,
+) -> dict[str, list[directory_store.Row]]:
     """Liste les groupes et leurs membres."""
-    async with db.pool.connection() as conn:
-        return {"groups": await directory_store.groups(conn)}
+    return {"groups": await _directory(request).groups()}
 
 
 @admin.post("/groups", status_code=201)
-async def create_group(request: fastapi.Request, data: Group) -> dict:
+async def create_group(
+    request: fastapi.Request, data: Group
+) -> directory_store.Row:
     """Crée un groupe et ses habilitations."""
     async with _write(request) as editor:
         return await editor.save_group(data.model_dump())
 
 
 @admin.put("/groups/{gid}")
-async def update_group(gid: Id, request: fastapi.Request, data: Group) -> dict:
+async def update_group(
+    gid: Id, request: fastapi.Request, data: Group
+) -> directory_store.Row:
     """Remplace la fiche du groupe, ses membres et ses habilitations."""
     async with _write(request) as editor:
         return await editor.save_group(data.model_dump(), gid)
 
 
 @admin.delete("/groups/{gid}")
-async def delete_group(gid: Id, request: fastapi.Request) -> dict:
+async def delete_group(gid: Id, request: fastapi.Request) -> dict[str, bool]:
     """Retire un groupe sans supprimer ses membres."""
     async with _write(request) as editor:
         await editor.delete_group(gid)

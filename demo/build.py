@@ -7,6 +7,10 @@ ROOT = pathlib.Path(__file__).resolve().parent
 FRONTEND = ROOT.parent / "backend" / "frontend"
 SHARED_ASSETS = (
     "app.js",
+    "login.js",
+    "catalog.js",
+    "history.js",
+    "stream.js",
     "admin.js",
     "personal.js",
     "render.js",

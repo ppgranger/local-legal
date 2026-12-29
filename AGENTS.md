@@ -36,6 +36,7 @@ Public AI aide un agent à retrouver une information et à en contrôler la sour
 | Pièce jointe | document personnel, original, copie, `attachment_id`, `personal_document_id` | [Trois usages](README.fr.md#mes-documents) |
 | Extrait | passage, source, citation, `chunk`, recherche hybride, RAG | [Réponse](backend/AGENTS.md#réponses-et-sources) |
 | Synchronisation | veille, scan, OCR, indexation, site, copie locale | [Fonds](backend/AGENTS.md#fonds-documentaires) |
+| Conception | responsabilités, SOLID, Python, Google, typage, Ruff, mypy | [Règles et exemples](docs/developpement.md#conception-et-style-python) |
 | Recette | validation, parcours, test de bout en bout, E2E | [Qualité](e2e/AGENTS.md) |
 | Démonstration | visite, exemple, Paris, Pages | [Démo](demo/AGENTS.md) |
 | Installation | Compose, migration, `local-legal`, sauvegarde, restauration | [Exploitation](deploy/AGENTS.md) |

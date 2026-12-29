@@ -9,7 +9,8 @@ import uuid
 from typing import Any
 
 import psycopg
-from psycopg import rows, sql
+from psycopg import rows
+from psycopg import sql
 
 Row = dict[str, Any]
 Connection = psycopg.AsyncConnection
@@ -72,7 +73,9 @@ async def init(conn: Connection) -> None:
     """)
 
 
-async def _one(conn: Connection, statement: str, params: tuple) -> Row | None:
+async def _one(
+    conn: Connection, statement: str, params: tuple[object, ...]
+) -> Row | None:
     async with conn.cursor(row_factory=rows.dict_row) as cur:
         await cur.execute(statement, params)
         return await cur.fetchone()

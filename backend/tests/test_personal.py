@@ -1,20 +1,19 @@
-"""Espace personnel et copies en conversation, avec les routes HTTP et PostgreSQL."""
+"""Teste les documents privés et leurs copies avec HTTP et PostgreSQL."""
 
 import asyncio
+import contextlib
 import json
-from contextlib import AsyncExitStack
-from urllib.parse import quote
-from uuid import uuid4
+import uuid
+from urllib import parse
+
+import httpx
+import pytest
 
 import app
 import assistant
 import attachments
-import auth
 import config
 import db
-import httpx
-import personal
-import pytest
 
 URL = "/me/documents"
 NAME = "Délibérations 2027.txt"
@@ -23,17 +22,17 @@ CONTENT = "La mise en service est prévue le 17 juin.".encode()
 
 @pytest.fixture
 async def accounts(db_ready, monkeypatch, tmp_path):
-    monkeypatch.setattr(auth, "_sessions", {})
-    monkeypatch.setattr(auth, "_failures", {})
-    monkeypatch.setattr(config, "ADMIN_TOKEN", uuid4().hex)
+    monkeypatch.setattr(app, "app", app.create_app())
+    monkeypatch.setattr(config, "ADMIN_TOKEN", uuid.uuid4().hex)
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)
     monkeypatch.setattr(config, "INDEX_ROOT", str(tmp_path / "corpus"))
-    async with AsyncExitStack() as stack:
+    async with contextlib.AsyncExitStack() as stack:
 
         async def client():
             return await stack.enter_async_context(
                 httpx.AsyncClient(
-                    transport=httpx.ASGITransport(app=app.app), base_url="https://test.local"
+                    transport=httpx.ASGITransport(app=app.app),
+                    base_url="https://test.local",
                 )
             )
 
@@ -42,7 +41,10 @@ async def accounts(db_ready, monkeypatch, tmp_path):
         created = {}
 
         async def create(role="user"):
-            credentials = {"email": uuid4().hex + "@example.org", "password": uuid4().hex}
+            credentials = {
+                "email": uuid.uuid4().hex + "@example.org",
+                "password": uuid.uuid4().hex,
+            }
             result = await root.post(
                 "/admin/users",
                 json={
@@ -80,7 +82,9 @@ async def upload(api, name=NAME, content=CONTENT):
     return await api.post(URL, files={"file": (name, content)})
 
 
-async def test_documents_are_private_even_from_administrators(accounts, tmp_path):
+async def test_documents_are_private_even_from_administrators(
+    accounts, tmp_path
+):
     key, create = accounts
     agent, admin = await create(), await create("admin")
     assert (await key.get(URL)).status_code == 403
@@ -103,7 +107,9 @@ async def test_documents_are_private_even_from_administrators(accounts, tmp_path
     assert (await upload(agent, NAME.upper())).status_code == 409
     download = await agent.get(path + "/file")
     assert download.content == CONTENT
-    assert download.headers["Content-Disposition"] == "attachment; filename*=UTF-8''" + quote(NAME)
+    assert download.headers[
+        "Content-Disposition"
+    ] == "attachment; filename*=UTF-8''" + parse.quote(NAME)
     assert download.headers["Cache-Control"] == "no-store"
     assert (await agent.delete(path)).status_code == 204
     assert (await agent.delete(path)).status_code == 404
@@ -111,7 +117,9 @@ async def test_documents_are_private_even_from_administrators(accounts, tmp_path
     assert len((await admin.get(URL)).json()["documents"]) == 1
 
 
-async def test_original_and_chat_copies_have_independent_lifetimes(accounts, monkeypatch):
+async def test_original_and_chat_copies_have_independent_lifetimes(
+    accounts, monkeypatch
+):
     _, create = accounts
     agent, other = await create(), await create()
     prompts = []
@@ -127,11 +135,15 @@ async def test_original_and_chat_copies_have_independent_lifetimes(accounts, mon
     first = {**question, "personal_document_id": doc["id"]}
     assert (await agent.post("/chat", json=first)).status_code == 422
     outsider = (await other.post("/conversations", json={})).json()["id"]
-    denied = await other.post("/chat", json={**first, "conversation_id": outsider})
+    denied = await other.post(
+        "/chat", json={**first, "conversation_id": outsider}
+    )
     assert denied.status_code == 404 and not prompts
     thread = (await agent.post("/conversations", json={})).json()["id"]
     first["conversation_id"] = thread
-    conflict = await agent.post("/chat", json={**first, "attachment_id": "autre"})
+    conflict = await agent.post(
+        "/chat", json={**first, "attachment_id": "autre"}
+    )
     assert conflict.status_code == 422
     response = await agent.post("/chat", json=first)
     assert response.status_code == 200
@@ -140,32 +152,47 @@ async def test_original_and_chat_copies_have_independent_lifetimes(accounts, mon
     assert saved["id"] != doc["id"]
     assert (await agent.delete(URL + "/" + doc["id"])).status_code == 204
     assert (await agent.post("/chat", json=first)).status_code == 404
-    follow = {**question, "conversation_id": thread, "attachment_id": saved["id"]}
+    follow = {
+        **question,
+        "conversation_id": thread,
+        "attachment_id": saved["id"],
+    }
     assert (await other.post("/chat", json=follow)).status_code == 404
     assert (await agent.post("/chat", json=follow)).status_code == 200
     assert len(prompts) == 2 and all(CONTENT.decode() in p for p in prompts)
-    assert len((await agent.get("/conversations/" + thread)).json()["messages"]) == 4
+    assert (
+        len((await agent.get("/conversations/" + thread)).json()["messages"])
+        == 4
+    )
 
 
-async def test_quota_and_names_are_checked_under_concurrent_uploads(accounts, monkeypatch):
+async def test_quota_and_names_are_checked_under_concurrent_uploads(
+    accounts, monkeypatch
+):
     _, create = accounts
     agent = await create()
     assert (await upload(agent, "refus.exe")).status_code == 400
     assert (await upload(agent, content=b"")).status_code == 400
     monkeypatch.setattr(config, "MAX_UPLOAD_MB", 1)
-    assert (await upload(agent, content=b"x" * (1024**2 + 1))).status_code == 413
+    assert (
+        await upload(agent, content=b"x" * (1024**2 + 1))
+    ).status_code == 413
     same = await asyncio.gather(upload(agent), upload(agent))
     assert sorted(r.status_code for r in same) == [201, 409]
-    monkeypatch.setattr(personal, "QUOTA_BYTES", 2 * len(CONTENT))
-    different = await asyncio.gather(upload(agent, "a.txt"), upload(agent, "b.txt"))
+    monkeypatch.setattr(app.app.state.library, "quota_bytes", 2 * len(CONTENT))
+    different = await asyncio.gather(
+        upload(agent, "a.txt"), upload(agent, "b.txt")
+    )
     assert sorted(r.status_code for r in different) == [201, 413]
-    monkeypatch.setattr(personal, "QUOTA_BYTES", 3 * len(CONTENT))
-    monkeypatch.setattr(personal, "MAX_DOCUMENTS", 2)
+    monkeypatch.setattr(app.app.state.library, "quota_bytes", 3 * len(CONTENT))
+    monkeypatch.setattr(app.app.state.library, "max_documents", 2)
     assert (await upload(agent, "c.txt", b"court")).status_code == 413
     assert (await agent.get(URL)).json()["used_bytes"] == 2 * len(CONTENT)
 
 
-async def test_deleting_account_removes_original_and_blocks_pending_import(accounts, monkeypatch):
+async def test_deleting_account_removes_original_and_blocks_pending_import(
+    accounts, monkeypatch
+):
     key, create = accounts
     agent = await create()
     uid = (await agent.get("/session")).json()["user_id"]
@@ -181,5 +208,7 @@ async def test_deleting_account_removes_original_and_blocks_pending_import(accou
     monkeypatch.setattr(attachments, "read", remove_account)
     assert (await upload(agent, "autre.txt")).status_code == 401
     async with db.pool.connection() as conn:
-        cur = await conn.execute("SELECT id FROM personal_documents WHERE user_id = %s", (uid,))
+        cur = await conn.execute(
+            "SELECT id FROM personal_documents WHERE user_id = %s", (uid,)
+        )
         assert not await cur.fetchall()

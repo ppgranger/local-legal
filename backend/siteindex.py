@@ -1,233 +1,213 @@
-"""Indexation incrémentale des sites publics et reconstruction depuis leur copie locale."""
+"""Synchronisation incrémentale des sites et reconstruction hors ligne."""
 
-import hashlib
+import contextlib
+import dataclasses
 import json
-from contextlib import aclosing
-from tempfile import SpooledTemporaryFile
+import tempfile
+from collections.abc import AsyncIterator
+from typing import IO, Protocol, TypedDict
 
 import config
-import rag
+import site_html
+import site_store
 import sitecrawl
-import sitesearch
-from db import pool
 
-_INDEXED = """EXISTS (
-    SELECT 1 FROM chunks c WHERE c.affaire = p.affaire AND c.source = p.url
-)"""
+# Points de lecture utilisés par les routes et par la recherche documentaire.
+documents = site_store.documents
+candidates = site_store.candidates
+pending_rebuilds = site_store.pending_rebuilds
 
 
-async def documents(aid: str) -> list[dict]:
-    """Inventaire de la dernière copie publiée, sans transfert du texte des pages."""
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            f"SELECT p.title, p.url, octet_length(p.texte), {_INDEXED} "
-            "FROM site_pages p WHERE p.affaire = %s ORDER BY p.title, p.url",
-            (aid,),
+class _Status(Protocol):
+    def __call__(self, affaire_id: str, **fields: object) -> None: ...
+
+
+class _PageTransaction(Protocol):
+    """Opérations à appliquer sur la même version d’une base."""
+
+    async def read(self, url: str) -> site_html.Document: ...
+    async def write(self, page: site_html.Document) -> int: ...
+    async def publish(self, removed: list[str]) -> None: ...
+
+
+class _Storage(Protocol):
+    """Accès au catalogue local, sans dépendance au pilote SQL."""
+
+    async def inventory(self, aid: str) -> dict[str, str | None]: ...
+    async def first_copy(self, aid: str) -> bool: ...
+    def transaction(
+        self, aid: str
+    ) -> contextlib.AbstractAsyncContextManager[_PageTransaction]: ...
+
+
+class Report(TypedDict):
+    """Bilan des passages créés ou mis à jour et des sources retirées."""
+
+    added: list[dict[str, str | int]]
+    updated: list[dict[str, str | int]]
+    removed: list[str]
+    failed: list[str]
+
+
+@dataclasses.dataclass
+class _Sync:
+    """Suit une passe de synchronisation sans partager d’état entre bases."""
+
+    aid: str
+    force: bool
+    status: _Status
+    store: _Storage
+    report: Report
+    cached: dict[str, str | None] = dataclasses.field(default_factory=dict)
+    seen: set[str] = dataclasses.field(default_factory=set)
+    changed: int = 0
+
+    async def _write(
+        self, transaction: _PageTransaction, page: site_html.Document
+    ) -> None:
+        count = await transaction.write(page)
+        url = page["url"]
+        changes = (
+            self.report["updated"]
+            if url in self.cached
+            else self.report["added"]
         )
-        return [
-            {"name": name, "url": url, "size": size, "indexed": indexed}
-            for name, url, size, indexed in await cur.fetchall()
+        changes.append({"source": url, "chunks": count})
+
+    async def rebuild(self) -> None:
+        self.cached = await self.store.inventory(self.aid)
+        if not self.cached:
+            raise sitecrawl.SiteError(
+                "Aucune copie locale. Lancez une synchronisation du site."
+            )
+        todo = [
+            url
+            for url, digest in self.cached.items()
+            if self.force or not digest
         ]
-
-
-def _normalized(page):
-    return {
-        key: (page.get(key) or "").replace("\0", " ")
-        for key in ("url", "title", "text", "form_url", "document_url")
-    }
-
-
-def _fingerprint(page):
-    return hashlib.sha256(json.dumps(page, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-
-
-async def _write(conn, aid, page, report, *, existing):
-    url, title = page["url"], page["title"]
-    await conn.execute(
-        """INSERT INTO site_pages
-            (affaire, url, title, texte, form_url, document_url, fingerprint, title_terms)
-           VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-           ON CONFLICT (affaire, url) DO UPDATE SET
-            title=EXCLUDED.title, texte=EXCLUDED.texte, form_url=EXCLUDED.form_url,
-            document_url=EXCLUDED.document_url, fingerprint=EXCLUDED.fingerprint,
-            title_terms=EXCLUDED.title_terms""",
-        (
-            aid,
-            url,
-            title,
-            page["text"],
-            page["form_url"] or None,
-            page["document_url"] or None,
-            _fingerprint(page),
-            sitesearch.title_terms(title),
-        ),
-    )
-    count = await rag.index_document(
-        page["text"], source=url, affaire=aid, connection=conn, title=title
-    )
-    report["updated" if existing else "added"].append({"source": url, "chunks": count})
-
-
-async def pending_rebuilds() -> set[str]:
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            f"SELECT DISTINCT p.affaire FROM site_pages p WHERE p.fingerprint IS NULL OR NOT {_INDEXED}"
+        self.status(
+            self.aid,
+            state="indexing",
+            error=None,
+            failed=[],
+            total=len(todo),
+            done=0,
+            file=None,
+            ocr=None,
         )
-        return {aid for (aid,) in await cur.fetchall()}
+        for i, url in enumerate(todo):
+            async with self.store.transaction(self.aid) as transaction:
+                page = await transaction.read(url)
+                self.status(self.aid, done=i, file=page["title"])
+                await self._write(transaction, page)
+        self.status(self.aid, state="done", done=len(todo), file=None)
 
-
-async def _inventory(aid):
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            f"SELECT p.url, p.fingerprint, {_INDEXED} FROM site_pages p WHERE p.affaire = %s",
-            (aid,),
-        )
-        return {
-            url: fingerprint if indexed else None
-            for url, fingerprint, indexed in await cur.fetchall()
-        }
-
-
-async def _rebuild(aid, force, status, report):
-    cached = await _inventory(aid)
-    if not cached:
-        raise sitecrawl.SiteError("Aucune copie locale. Lancez une synchronisation du site.")
-    todo = [url for url, fingerprint in cached.items() if force or not fingerprint]
-    status(
-        aid, state="indexing", error=None, failed=[], total=len(todo), done=0, file=None, ocr=None
-    )
-    for i, url in enumerate(todo):
-        async with pool.connection() as conn:
-            cur = await conn.execute(
-                "SELECT title, texte, form_url, document_url FROM site_pages WHERE affaire=%s AND url=%s",
-                (aid, url),
+    async def collect(
+        self, pages: AsyncIterator[site_html.Document], pending: IO[str]
+    ) -> None:
+        """Prépare les changements sans immobiliser de connexion SQL."""
+        initial = False
+        async for raw in pages:
+            if not self.seen:
+                self.cached = await self.store.inventory(self.aid)
+                initial = await self.store.first_copy(self.aid)
+            page = site_store.normalized(raw)
+            url = page["url"]
+            if url in self.seen:
+                continue
+            digest = site_store.fingerprint(page)
+            if self.force or self.cached.get(url) != digest:
+                if initial:
+                    async with self.store.transaction(self.aid) as transaction:
+                        await self._write(transaction, page)
+                else:
+                    pending.write(json.dumps(page, ensure_ascii=False) + "\n")
+                    self.changed += 1
+            self.seen.add(url)
+            self.status(self.aid, done=len(self.seen), file=page["title"])
+        if not self.seen:
+            raise sitecrawl.SiteError(
+                "Aucune page exploitable. Vérifiez l’adresse du site."
             )
-            title, text, form, document = await cur.fetchone()
-            status(aid, done=i, file=title)
-            page = _normalized(
-                dict(url=url, title=title, text=text, form_url=form, document_url=document)
-            )
-            await _write(conn, aid, page, report, existing=True)
 
-
-async def sync(aid: str, site_url: str, *, refresh: bool, force: bool, status) -> dict:
-    """Rendre la première copie consultable en cours de chargement.
-
-    Une fois la première copie complète, chaque mise à jour est atomique. Seules
-    les pages modifiées sont mises de côté, sans garder de transaction ouverte
-    pendant le parcours réseau. Une interruption ne valide jamais la date.
-    """
-    report = {"added": [], "updated": [], "removed": [], "failed": []}
-    if not refresh:
-        await _rebuild(aid, force, status, report)
-        status(aid, state="done", done=len(report["updated"]), file=None)
-        return report
-    if not config.WEB_SITES_ENABLED:
-        raise sitecrawl.SiteError("La synchronisation des sites est désactivée.")
-    status(aid, state="crawling", error=None, failed=[], file=None, ocr=None, total=0, done=0)
-    seen = set()
-    changed = 0
-    with SpooledTemporaryFile(max_size=4 * 1024**2, mode="w+t", encoding="utf-8") as pending:
-        async with aclosing(sitecrawl.iter_site_pages(site_url)) as pages:
-            async for raw in pages:
-                if not seen:
-                    cached = await _inventory(aid)
-                    async with pool.connection() as conn:
-                        cur = await conn.execute(
-                            "SELECT site_synced_at IS NULL FROM affaires WHERE id = %s", (aid,)
-                        )
-                        initial = (await cur.fetchone())[0]
-                page = _normalized(raw)
-                url = page["url"]
-                if url in seen:
-                    continue
-                if force or cached.get(url) != _fingerprint(page):
-                    if initial:
-                        async with pool.connection() as conn:
-                            await _write(conn, aid, page, report, existing=url in cached)
-                    else:
-                        pending.write(json.dumps(page, ensure_ascii=False) + "\n")
-                        changed += 1
-                seen.add(url)
-                status(aid, done=len(seen), file=page["title"])
-        if not seen:
-            raise sitecrawl.SiteError("Aucune page exploitable. Vérifiez l’adresse du site.")
-
-        async with pool.connection() as conn:
-            if changed:
-                status(aid, state="indexing", total=changed, done=0, file=None)
+    async def publish(self, pending: IO[str]) -> None:
+        """Publie en bloc les mises à jour, les retraits et la date."""
+        async with self.store.transaction(self.aid) as transaction:
+            if self.changed:
+                self.status(
+                    self.aid,
+                    state="indexing",
+                    total=self.changed,
+                    done=0,
+                    file=None,
+                )
                 pending.seek(0)
                 for i, line in enumerate(pending):
                     page = json.loads(line)
-                    status(aid, done=i, file=page["title"])
-                    await _write(conn, aid, page, report, existing=page["url"] in cached)
-            removed = sorted(cached.keys() - seen)
-            if removed:
-                await conn.execute(
-                    "DELETE FROM chunks WHERE affaire = %s AND source = ANY(%s)", (aid, removed)
-                )
-                await conn.execute(
-                    "DELETE FROM site_pages WHERE affaire = %s AND url = ANY(%s)", (aid, removed)
-                )
-                report["removed"] = removed
-            await conn.execute(
-                "UPDATE affaires SET site_synced_at = clock_timestamp() WHERE id = %s", (aid,)
-            )
-    status(aid, state="done", done=len(seen), total=len(seen), file=None)
-    return report
+                    self.status(self.aid, done=i, file=page["title"])
+                    await self._write(transaction, page)
+            removed = sorted(self.cached.keys() - self.seen)
+            await transaction.publish(removed)
+            self.report["removed"] = removed
+        count = len(self.seen)
+        self.status(self.aid, state="done", done=count, total=count, file=None)
 
 
-async def candidates(ids, question, rows):
-    """Hydrater seulement les pages candidates de la sélection autorisée.
+async def sync(
+    aid: str,
+    site_url: str,
+    *,
+    refresh: bool,
+    force: bool,
+    status: _Status,
+    store: _Storage = site_store,
+) -> Report:
+    """Synchronise une copie de site ou reconstruit uniquement l’index.
 
-    Le canal des titres complète la recherche hybride. Les deux utilisent la
-    paire (base, URL), y compris si plusieurs copies ont la même adresse.
+    Args:
+        aid: Base documentaire propriétaire de la copie.
+        site_url: Racine de la rubrique publique à parcourir.
+        refresh: Autorise la collecte de nouvelles pages via le réseau.
+        force: Impose un recalcul même pour les pages inchangées.
+        status: Destinataire des notifications d’avancement.
+        store: Catalogue de la copie locale et fournisseur de transactions.
+
+    Returns:
+        Bilan des ajouts, mises à jour et suppressions de pages.
+
+    Raises:
+        sitecrawl.SiteError: Aucune copie disponible ou parcours interdit.
     """
-    terms, actions, subjects = sitesearch.query_terms(question)
-    pairs = list(dict.fromkeys((r["affaire"], r["source"]) for r in rows if r["affaire"] in ids))
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            """
-            WITH titles AS (
-                SELECT p.affaire, p.url, cardinality(ARRAY(
-                    SELECT unnest(p.title_terms) INTERSECT SELECT unnest(%(terms)s::text[])
-                )) AS matches
-                FROM site_pages p
-                WHERE p.affaire = ANY(%(ids)s) AND p.title_terms && %(terms)s::text[]
-                  AND EXISTS (SELECT 1 FROM chunks c WHERE c.affaire=p.affaire AND c.source=p.url)
-                ORDER BY (p.title_terms && %(actions)s::text[]
-                      AND p.title_terms && %(subjects)s::text[]) DESC,
-                      matches DESC, (p.form_url IS NOT NULL OR p.document_url IS NOT NULL) DESC,
-                      p.affaire, p.url LIMIT 16
-            ), hits AS (
-                SELECT * FROM unnest(%(aids)s::text[], %(urls)s::text[])
-                    WITH ORDINALITY AS h(affaire, url, pos)
-            )
-            SELECT p.affaire, p.url, p.title, p.texte, p.form_url, p.document_url,
-                   t.matches
-            FROM hits h FULL JOIN titles t USING (affaire, url)
-            JOIN site_pages p USING (affaire, url)
-            WHERE p.affaire = ANY(%(ids)s)
-            ORDER BY h.pos, t.matches DESC, p.affaire, p.url
-            """,
-            {
-                "ids": ids,
-                "terms": terms,
-                "actions": actions,
-                "subjects": subjects,
-                "aids": [a for a, _ in pairs],
-                "urls": [u for _, u in pairs],
-            },
+    operation = _Sync(
+        aid,
+        force,
+        status,
+        store,
+        {"added": [], "updated": [], "removed": [], "failed": []},
+    )
+    if not refresh:
+        await operation.rebuild()
+        return operation.report
+    if not config.WEB_SITES_ENABLED:
+        raise sitecrawl.SiteError(
+            "La synchronisation des sites est désactivée."
         )
-        return [
-            {
-                "affaire": aid,
-                "url": url,
-                "title": title,
-                "text": text,
-                "matches": matches or 0,
-                **({"form_url": form} if form else {}),
-                **({"document_url": document} if document else {}),
-            }
-            for aid, url, title, text, form, document, matches in await cur.fetchall()
-        ]
+    status(
+        aid,
+        state="crawling",
+        error=None,
+        failed=[],
+        file=None,
+        ocr=None,
+        total=0,
+        done=0,
+    )
+    with tempfile.SpooledTemporaryFile(
+        max_size=4 * 1024**2, mode="w+t", encoding="utf-8"
+    ) as pending:
+        async with contextlib.aclosing(
+            sitecrawl.iter_site_pages(site_url)
+        ) as pages:
+            await operation.collect(pages, pending)
+        await operation.publish(pending)
+    return operation.report

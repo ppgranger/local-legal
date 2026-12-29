@@ -1,14 +1,24 @@
-"""Extraction locale du texte et des tableaux. Les PDF conservent leur pagination."""
+"""Extraction locale de texte paginé et de tableaux."""
 
+import bisect
 import io
 import logging
-from pathlib import Path
-from zipfile import ZipFile
+import pathlib
+import zipfile
+from collections.abc import Callable
+from typing import Protocol
+
+import docx
+import openpyxl
+import pdf2image
+import pypdf
+from defusedxml import ElementTree
+from pytesseract import pytesseract
+
+type Progress = Callable[[int, int], None]
+type Document = tuple[str, list[int] | None]
 
 log = logging.getLogger(__name__)
-
-# Extensions prises en charge par le sélecteur de dossier de l'admin.
-SUPPORTED = {".txt", ".md", ".pdf", ".docx", ".odt", ".csv", ".xlsx"}
 
 # En-dessous de ce nombre de caractères extraits d'une page, on considère qu'il
 # s'agit d'un scan sans vraie couche texte et on bascule sur l'OCR.
@@ -19,135 +29,175 @@ _OCR_DPI = 200
 
 
 def _pdf_text_pages(data: bytes) -> list[str]:
-    from pypdf import PdfReader
-
-    reader = PdfReader(io.BytesIO(data))
+    reader = pypdf.PdfReader(io.BytesIO(data))
     return [(page.extract_text() or "") for page in reader.pages]
 
 
-def _ocr_page(data: bytes, number: int) -> str:
-    """Ne charger qu'une image à la fois, y compris pour les registres volumineux."""
-    import pytesseract
-    from pdf2image import convert_from_bytes
+class _Recognize(Protocol):
+    """Interface du moteur OCR pour la reconnaissance en français."""
 
-    images = convert_from_bytes(
-        data, dpi=_OCR_DPI, first_page=number, last_page=number, size=2600, timeout=60
+    def __call__(self, image: object, /, *, lang: str, timeout: int) -> str: ...
+
+
+def _ocr_page(
+    data: bytes,
+    number: int,
+    recognize: _Recognize = pytesseract.image_to_string,
+) -> str:
+    """Charge une seule image à la fois pour les registres volumineux."""
+    images = pdf2image.convert_from_bytes(
+        data,
+        dpi=_OCR_DPI,
+        first_page=number,
+        last_page=number,
+        size=2600,
+        timeout=60,
     )
     with images[0] as img:
-        return pytesseract.image_to_string(img, lang="fra", timeout=90)
+        return recognize(img, lang="fra", timeout=90)
 
 
 def _join_pages(pages: list[str]) -> tuple[str, list[int]]:
-    """Concatène les pages et renvoie (texte complet, offsets de début de page).
-    offsets[i] = position (en caractères) où commence la page i dans le texte."""
-    full = ""
-    offsets: list[int] = []
-    for i, p in enumerate(pages):
-        offsets.append(len(full))
-        full += p
-        if i < len(pages) - 1:
-            full += "\n\n"
-    return full, offsets
+    """Concatène les pages en mémorisant la position de leur premier signe."""
+    offsets = []
+    position = 0
+    for page in pages:
+        offsets.append(position)
+        position += len(page) + 2
+    return "\n\n".join(pages), offsets
 
 
-def extract_pages(filename: str, data: bytes, progress=None) -> tuple[str, list[int] | None] | None:
-    """Extraction avec pagination. Renvoie (texte, offsets_de_page) où
-    offsets_de_page permet de retrouver le n° de page d'un passage (pour les
-    citations cliquables). offsets vaut None pour les formats non paginés
-    (txt/md/docx). Renvoie None si le format n'est pas géré."""
-    ext = Path(filename).suffix.lower()
+def _plain(data: bytes, progress: Progress | None) -> Document:
+    if b"\0" in data:
+        raise ValueError("Fichier binaire ou encodage non pris en charge.")
+    try:
+        return data.decode("utf-8-sig"), None
+    except UnicodeDecodeError:
+        return data.decode("cp1252", errors="replace"), None
 
-    if ext in (".txt", ".md", ".csv"):
-        if b"\0" in data:
-            raise ValueError("Fichier binaire ou encodage non pris en charge.")
+
+def _pdf(data: bytes, progress: Progress | None) -> Document:
+    pages = _pdf_text_pages(data)
+    for i, original in enumerate(pages):
+        if len(original.strip()) >= _OCR_THRESHOLD:
+            continue
         try:
-            return data.decode("utf-8-sig"), None
-        except UnicodeDecodeError:
-            return data.decode("cp1252", errors="replace"), None
+            recognized = _ocr_page(data, i + 1)
+            if len(recognized.strip()) > len(original.strip()):
+                pages[i] = recognized
+        except Exception as exc:
+            log.warning(
+                "OCR indisponible page %d (%s)", i + 1, type(exc).__name__
+            )
+        if progress:
+            progress(i + 1, len(pages))
+    return _join_pages(pages)
 
-    if ext == ".pdf":
-        pages = _pdf_text_pages(data)
-        # Un registre peut mélanger pages natives, scans et annexes numérisées.
-        for i, original in enumerate(pages):
-            if len(original.strip()) >= _OCR_THRESHOLD:
+
+def _check_archive(archive: zipfile.ZipFile) -> None:
+    if sum(f.file_size for f in archive.infolist()) > 128 * 1024**2:
+        raise ValueError("Document décompressé trop volumineux.")
+
+
+def _odt(data: bytes, progress: Progress | None) -> Document:
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        _check_archive(archive)
+        root = ElementTree.fromstring(archive.read("content.xml"))
+    lines = (
+        "".join(p.itertext())
+        for p in root.iter()
+        if p.tag.endswith(("}p", "}h"))
+    )
+    return "\n".join(lines), None
+
+
+def _xlsx(data: bytes, progress: Progress | None) -> Document:
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        _check_archive(archive)
+    book = openpyxl.load_workbook(
+        io.BytesIO(data), read_only=True, data_only=True, keep_links=False
+    )
+    lines = []
+    try:
+        for sheet in book:
+            if sheet.sheet_state != "visible":
                 continue
-            try:
-                recognized = _ocr_page(data, i + 1)
-                if len(recognized.strip()) > len(original.strip()):
-                    pages[i] = recognized
-            except Exception as exc:
-                log.warning("OCR indisponible page %d (%s)", i + 1, type(exc).__name__)
-            if progress:
-                progress(i + 1, len(pages))
-        full, offsets = _join_pages(pages)
-        return full, offsets
-
-    if ext in {".docx", ".xlsx", ".odt"}:
-        with ZipFile(io.BytesIO(data)) as archive:
-            if sum(f.file_size for f in archive.infolist()) > 128 * 1024**2:
-                raise ValueError("Document décompressé trop volumineux.")
-            if ext == ".odt":
-                from defusedxml.ElementTree import fromstring
-
-                root = fromstring(archive.read("content.xml"))
-                return "\n".join(
-                    "".join(p.itertext()) for p in root.iter() if p.tag.endswith(("}p", "}h"))
-                ), None
-
-    if ext == ".xlsx":
-        import openpyxl
-
-        book = openpyxl.load_workbook(
-            io.BytesIO(data), read_only=True, data_only=True, keep_links=False
-        )
-        lines = []
-        try:
-            for sheet in book:
-                if sheet.sheet_state != "visible":
+            if (sheet.max_column or 0) * (sheet.max_row or 0) > 2_000_000:
+                raise ValueError("Feuille trop volumineuse.")
+            has_values = False
+            for row in sheet.iter_rows(values_only=True):
+                cells = ["" if value is None else str(value) for value in row]
+                if not any(value.strip() for value in cells):
                     continue
-                if (sheet.max_column or 0) * (sheet.max_row or 0) > 2_000_000:
-                    raise ValueError("Feuille trop volumineuse.")
-                has_values = False
-                for row in sheet.iter_rows(values_only=True):
-                    if not any(value is not None and str(value).strip() for value in row):
-                        continue
-                    if not has_values:
-                        lines.append("# " + sheet.title)
-                        has_values = True
-                    lines.append(" | ".join("" if value is None else str(value) for value in row))
-            return "\n".join(lines), None
-        finally:
-            book.close()
-
-    if ext == ".docx":
-        import docx
-
-        document = docx.Document(io.BytesIO(data))
-        lines = []
-        for element in document.iter_inner_content():
-            if isinstance(element, docx.table.Table):
-                for row in element.rows:
-                    cells = [c.text for c in row.cells]
-                    if any(value.strip() for value in cells):
-                        lines.append(" | ".join(cells))
-            else:
-                lines.append(element.text)
+                if not has_values:
+                    lines.append("# " + sheet.title)
+                    has_values = True
+                lines.append(" | ".join(cells))
         return "\n".join(lines), None
+    finally:
+        book.close()
 
-    return None
+
+def _docx(data: bytes, progress: Progress | None) -> Document:
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        _check_archive(archive)
+    document = docx.Document(io.BytesIO(data))
+    lines = []
+    for element in document.iter_inner_content():
+        if isinstance(element, docx.table.Table):
+            for row in element.rows:
+                cells = [c.text for c in row.cells]
+                if any(value.strip() for value in cells):
+                    lines.append(" | ".join(cells))
+        else:
+            lines.append(element.text)
+    return "\n".join(lines), None
 
 
-def extract_text(filename: str, data: bytes, progress=None) -> str | None:
-    """Renvoie le texte extrait, ou None si le format n'est pas géré.
-    `progress(page, total)` est appelé pendant l'OCR d'un PDF scanné."""
-    r = extract_pages(filename, data, progress=progress)
-    return r[0] if r is not None else None
+_READERS: dict[str, Callable[[bytes, Progress | None], Document]] = {
+    ".txt": _plain,
+    ".md": _plain,
+    ".csv": _plain,
+    ".pdf": _pdf,
+    ".odt": _odt,
+    ".docx": _docx,
+    ".xlsx": _xlsx,
+}
+SUPPORTED = set(_READERS)
+
+
+def extract_pages(
+    filename: str, data: bytes, progress: Progress | None = None
+) -> Document | None:
+    """Extrait le texte en conservant la pagination des PDF.
+
+    Args:
+        filename: Nom de la pièce avec son extension.
+        data: Contenu original.
+        progress: Notification de progression de l’OCR (page et total).
+
+    Returns:
+        Le texte et les positions de début de page, ou None pour un format
+        inconnu. La liste des positions vaut None pour un format non paginé.
+
+    Raises:
+        ValueError: Le fichier contient des données binaires inattendues ou
+            dépasse la taille maximale.
+    """
+    reader = _READERS.get(pathlib.Path(filename).suffix.lower())
+    return reader(data, progress) if reader else None
+
+
+def extract_text(
+    filename: str, data: bytes, progress: Progress | None = None
+) -> str | None:
+    """Renvoie le texte sans pagination, ou None si le format est inconnu."""
+    result = extract_pages(filename, data, progress=progress)
+    return result[0] if result is not None else None
 
 
 def page_of(offset: int, page_offsets: list[int] | None) -> int | None:
-    """N° de page (1-indexé) d'un passage situé à `offset`, ou None si non paginé."""
+    """Renvoie le numéro de page à partir de 1, ou None sans pagination."""
     if not page_offsets:
         return None
-    import bisect
-
     return bisect.bisect_right(page_offsets, offset)

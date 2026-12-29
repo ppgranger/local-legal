@@ -6,7 +6,7 @@
 
 Dans [ci.yml](workflows/ci.yml), choisissez la tâche correspondant au changement.
 
-- `test` vérifie le serveur et PostgreSQL avec pgvector sous Linux. La matrice couvre Python 3.12, 3.14 et 3.15. Les contrôles JavaScript et Chromium s’exécutent sous 3.15.
+- `test` vérifie le serveur et PostgreSQL avec pgvector sous Linux. La matrice couvre Python 3.12, 3.14 et 3.15. Ruff contrôle le format, la complexité et le style. Le typage strict avec mypy et les contrôles JavaScript et Chromium s’exécutent sous 3.15.
 - `installer` vérifie les lanceurs sur Linux, macOS et Windows. Sous Linux, il valide aussi les profils Compose et le certificat HTTPS.
 - `inference` est une option du lancement manuel. Elle télécharge les modèles et vérifie une réponse sur un document fictif.
 

@@ -1,5 +1,6 @@
-"""Tests exécutables avec unittest avant même l’installation des dépendances du serveur."""
+"""Teste les profils avec la seule bibliothèque standard de Python."""
 
+import contextlib
 import ctypes
 import io
 import json
@@ -7,8 +8,7 @@ import os
 import subprocess
 import sys
 import unittest
-from contextlib import redirect_stdout
-from unittest.mock import patch
+from unittest import mock
 
 import hardware
 
@@ -19,7 +19,7 @@ class HardwareTests(unittest.TestCase):
     def setUp(self):
         variables = {k: "" for k in os.environ if k.startswith("HARDWARE_")}
         variables.update(CHAT_MODEL="", NUM_CTX="")
-        env = patch.dict(os.environ, variables)
+        env = mock.patch.dict(os.environ, variables)
         env.start()
         self.addCleanup(env.stop)
 
@@ -72,7 +72,12 @@ class HardwareTests(unittest.TestCase):
 
     def test_auto_fallback_uses_strongest_compatible_local_tag(self):
         self.host(32)
-        tags = ["ministral-3:latest", "ministral-3:3b", "mistral-small3.2:24b", "other:cloud"]
+        tags = [
+            "ministral-3:latest",
+            "ministral-3:3b",
+            "mistral-small3.2:24b",
+            "other:cloud",
+        ]
         result = hardware.profile(installed=tags)
         self.assertEqual(result["chat_model"], "ministral-3:latest")
         self.assertEqual(result["recommended_model"], "ministral-3:14b")
@@ -80,22 +85,32 @@ class HardwareTests(unittest.TestCase):
 
     def test_auto_respects_previous_install(self):
         self.host(32, "metal")
-        for alias in ("mistral-small3.2", "mistral-small3.2:latest", "mistral-small3.2:24b"):
+        for alias in (
+            "mistral-small3.2",
+            "mistral-small3.2:latest",
+            "mistral-small3.2:24b",
+        ):
             result = hardware.profile(installed=[alias, "bge-m3:latest"])
             self.assertEqual(result["chat_model"], alias)
             self.assertEqual(result["recommended_model"], Q8)
             self.assertIn("repli", result["warnings"][0])
-            self.assertEqual(hardware.profile(installed=[alias, Q8])["chat_model"], Q8)
+            self.assertEqual(
+                hardware.profile(installed=[alias, Q8])["chat_model"], Q8
+            )
 
     def test_auto_does_not_fall_back_to_preview_or_cloud(self):
         self.host(128, "metal")
-        result = hardware.profile(installed=["mistral-5-nano:95b-a7b", "mistral-large-4:cloud"])
+        result = hardware.profile(
+            installed=["mistral-5-nano:95b-a7b", "mistral-large-4:cloud"]
+        )
         self.assertEqual(result["chat_model"], result["recommended_model"])
         self.assertTrue(result["warnings"])
 
     def test_manual_choice_never_replaced(self):
         self.host(8)
-        result = hardware.profile("mistral-small3.2:24b", installed=["ministral-3:3b"])
+        result = hardware.profile(
+            "mistral-small3.2:24b", installed=["ministral-3:3b"]
+        )
         self.assertEqual(result["chat_model"], "mistral-small3.2:24b")
         self.assertFalse(result["automatic"])
         self.assertTrue(result["warnings"])
@@ -103,11 +118,15 @@ class HardwareTests(unittest.TestCase):
     def test_verifier_inherits_effective_chat_model_or_is_disabled(self):
         self.host(32, "metal")
         for choice in ("", "auto"):
-            result = hardware.profile(verify_model=choice, installed=["ministral-3:3b"])
+            result = hardware.profile(
+                verify_model=choice, installed=["ministral-3:3b"]
+            )
             self.assertEqual(result["verify_model"], "ministral-3:3b")
             self.assertEqual(result["verify_num_ctx"], result["num_ctx"])
             self.assertEqual(result["verify_download_gib"], 0)
-        choice = hardware.verification_choice({"VERIFY_ENABLED": "No", "VERIFY_MODEL": "unused"})
+        choice = hardware.verification_choice(
+            {"VERIFY_ENABLED": "No", "VERIFY_MODEL": "unused"}
+        )
         self.assertIsNone(choice)
         disabled = hardware.profile(verify_model=choice)
         self.assertIsNone(disabled["verify_model"])
@@ -118,14 +137,19 @@ class HardwareTests(unittest.TestCase):
         self.host(128, "nvidia", 96)
         verifier = "mistral-5-nano:95b-a7b"
         result = hardware.profile(
-            cpu_only=True, ram_limit_gib=16, installed=["ministral-3:8b"], verify_model=verifier
+            cpu_only=True,
+            ram_limit_gib=16,
+            installed=["ministral-3:8b"],
+            verify_model=verifier,
         )
         self.assertEqual(result["num_ctx"], 8192)
         self.assertEqual(result["verify_model"], verifier)
         self.assertEqual(result["verify_num_ctx"], 4096)
         self.assertEqual(result["verify_download_gib"], 51)
         for word in ("absent", "Ressources", "licence", "préversion", "4096"):
-            self.assertTrue(any(verifier in w and word in w for w in result["warnings"]))
+            self.assertTrue(
+                any(verifier in w and word in w for w in result["warnings"])
+            )
         with self.assertRaises(ValueError):
             hardware.profile(verify_model="autre:cloud")
 
@@ -152,14 +176,22 @@ class HardwareTests(unittest.TestCase):
                 self.assertEqual(result["download_gib"], size)
                 self.assertIn(tag, result["compatible_models"])
                 self.assertTrue(result["warnings"])
-                self.assertEqual(hardware.chat_options(tag, 8192)["think"], think)
+                self.assertEqual(
+                    hardware.chat_options(tag, 8192)["think"], think
+                )
         self.assertEqual(
-            hardware.chat_options("ministral-3:3b", 4096), {"options": {"num_ctx": 4096}}
+            hardware.chat_options("ministral-3:3b", 4096),
+            {"options": {"num_ctx": 4096}},
         )
 
     def test_rejects_untrusted_tags(self):
         self.host(16)
-        for name in ("", "mistral-large-4:cloud", "other/model", "ministral-3:3b\nADMIN=1"):
+        for name in (
+            "",
+            "mistral-large-4:cloud",
+            "other/model",
+            "ministral-3:3b\nADMIN=1",
+        ):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 hardware.profile(name)
 
@@ -174,15 +206,15 @@ class HardwareTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 hardware.profile()
 
-    @patch("hardware.platform.system", return_value="Linux")
-    @patch("hardware.os.sysconf", create=True, side_effect=[2**24, 4096])
-    @patch("hardware._read_number", side_effect=[12 * hardware.GIB, 0])
-    @patch("hardware.Path")
+    @mock.patch("hardware.platform.system", return_value="Linux")
+    @mock.patch("hardware.os.sysconf", create=True, side_effect=[2**24, 4096])
+    @mock.patch("hardware._read_number", side_effect=[12 * hardware.GIB, 0])
+    @mock.patch("hardware.pathlib.Path")
     def test_linux_cgroup_limit(self, *_):
-        with patch("hardware.os.name", "posix"):
+        with mock.patch("hardware.os.name", "posix"):
             self.assertEqual(hardware._system_ram(), 12)
 
-    @patch("hardware.ctypes.windll", create=True)
+    @mock.patch("hardware.ctypes.windll", create=True)
     def test_windows_uses_total_physical_memory(self, windows):
         def fake_memory_status(pointer):
             fields = ctypes.cast(pointer, ctypes.POINTER(ctypes.c_ulonglong))
@@ -191,45 +223,52 @@ class HardwareTests(unittest.TestCase):
             return 1
 
         windows.kernel32.GlobalMemoryStatusEx.side_effect = fake_memory_status
-        with patch("hardware.os.name", "nt"):
+        with mock.patch("hardware.os.name", "nt"):
             self.assertEqual(hardware._system_ram(), 32)
 
-    @patch("hardware.platform.system", return_value="Linux")
-    @patch("hardware.subprocess.check_output", side_effect=FileNotFoundError)
-    @patch("hardware.os.access", return_value=True)
-    @patch("hardware.Path")
+    @mock.patch("hardware.platform.system", return_value="Linux")
+    @mock.patch(
+        "hardware.subprocess.check_output", side_effect=FileNotFoundError
+    )
+    @mock.patch("hardware.os.access", return_value=True)
+    @mock.patch("hardware.pathlib.Path")
     def test_amd_drm_reads_device_memory(self, path, *_):
         card = path.return_value
         card.glob.return_value = [card]
         card.read_text.return_value = str(16 * hardware.GIB)
         self.assertEqual(hardware._accelerator(), ("amd", 16))
 
-    @patch("hardware.platform.system", return_value="Windows")
-    @patch("hardware.subprocess.check_output", return_value="8192\nN/A\n24576\n")
+    @mock.patch("hardware.platform.system", return_value="Windows")
+    @mock.patch(
+        "hardware.subprocess.check_output", return_value="8192\nN/A\n24576\n"
+    )
     def test_multiple_nvidia_cards_do_not_add_memory(self, *_):
         self.assertEqual(hardware._accelerator(), ("nvidia", 24))
 
-    @patch("hardware.platform.system", return_value="Windows")
-    @patch("hardware.subprocess.check_output", side_effect=subprocess.TimeoutExpired("smi", 3))
+    @mock.patch("hardware.platform.system", return_value="Windows")
+    @mock.patch(
+        "hardware.subprocess.check_output",
+        side_effect=subprocess.TimeoutExpired("smi", 3),
+    )
     def test_gpu_probe_failure_falls_back_to_cpu(self, *_):
         self.assertEqual(hardware._accelerator(), ("cpu", 0))
 
-    @patch("hardware.platform.system", return_value="Darwin")
-    @patch("hardware.platform.machine", return_value="arm64")
+    @mock.patch("hardware.platform.system", return_value="Darwin")
+    @mock.patch("hardware.platform.machine", return_value="arm64")
     def test_apple_memory_is_shared(self, *_):
         self.assertEqual(hardware._accelerator(), ("metal", 0))
 
     def test_installer_output(self):
         self.host(32, "metal")
         with (
-            patch.object(sys, "argv", ["hardware.py", "--json"]),
-            redirect_stdout(io.StringIO()) as out,
+            mock.patch.object(sys, "argv", ["hardware.py", "--json"]),
+            contextlib.redirect_stdout(io.StringIO()) as out,
         ):
             hardware.main()
             result = json.loads(out.getvalue())
         with (
-            patch.object(sys, "argv", ["hardware.py", "--env"]),
-            redirect_stdout(io.StringIO()) as out,
+            mock.patch.object(sys, "argv", ["hardware.py", "--env"]),
+            contextlib.redirect_stdout(io.StringIO()) as out,
         ):
             hardware.main()
             env = dict(row.split("=", 1) for row in out.getvalue().splitlines())

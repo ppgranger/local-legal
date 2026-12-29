@@ -10,6 +10,8 @@ from typing import Any, TypedDict
 
 import psycopg
 
+import chat_types
+
 Connection = psycopg.AsyncConnection
 
 
@@ -101,7 +103,7 @@ async def lock_usage(
 async def insert(
     conn: Connection,
     uid: str,
-    doc: dict[str, Any],
+    doc: chat_types.Attachment,
     original: bytes,
 ) -> Summary | None:
     """Dépose le document après contrôle du quota dans la même transaction.

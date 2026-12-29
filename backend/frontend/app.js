@@ -7,24 +7,15 @@ const input = $('#input');
 const fileInput = $('#attachment-file');
 const questionForm = $('#question');
 const mobile = matchMedia('(max-width: 800px)');
-let session = {}, server = {}, bases = [], conversations = [], selected = new Set();
+let session = {}, server = {}, bases = [], selected = new Set();
 let current = null, messages = [], generation = null, lastView = 'workspace';
-let sessionId = 0, conversationRequest = 0, historyRequest = 0, baseRequest = 0, lookupRequest = 0;
+let sessionId = 0, lookupRequest = 0;
 let toastTimer, locked = false;
-let watchUntil = 0, lastBaseCheck = 0;
 let webTerms = '';
 // Un File reste local jusqu’à l’envoi. Une pièce enregistrée ne circule ensuite que par son identifiant.
 let attachment = null, automaticBase = false;
-
-// Les onglets partagent les cookies de session. Au changement de compte,
-// effacer les documents et conversations encore affichés pour le compte précédent.
-const sessionChanges = typeof BroadcastChannel === 'function' ? new BroadcastChannel('ll:session') : null;
-if (sessionChanges) sessionChanges.onmessage = () => location.reload();
-window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 const isAdmin = () => session.role === 'admin';
 const indexBusy = b => ['crawling', 'indexing', 'context'].includes(b.indexing?.state);
-const baseURL = id => '/affaires/' + encodeURIComponent(id);
-const conversationURL = id => '/conversations/' + encodeURIComponent(id);
 
 all('[data-icon]').forEach(span => span.outerHTML = icon(span.dataset.icon));
 
@@ -130,137 +121,6 @@ $('#my-documents').onclick = handle(() => openPersonal());
 $('#search').onclick = () => showView('lookup');
 all('.return').forEach(button => button.onclick = () => showView('workspace'));
 
-function reveal(button, visible) {
-  const field = $('#' + button.dataset.reveal);
-  field.type = visible ? 'text' : 'password';
-  button.setAttribute('aria-label', (visible ? 'Masquer ' : 'Afficher ') + (field.id === 'key' ? 'la clé' : 'le mot de passe'));
-  button.innerHTML = icon(visible ? 'eye-off' : 'eye');
-}
-all('[data-reveal]').forEach(button => {
-  button.onclick = () => reveal(button, $('#' + button.dataset.reveal).type === 'password');
-});
-
-function loginMode(key) {
-  $('#with-key').setAttribute('aria-pressed', String(key));
-  $('#with-email').setAttribute('aria-pressed', String(!key));
-  $('#credentials').hidden = $('#email-help').hidden = $('#email').disabled = $('#password').disabled = key;
-  $('#access-key').hidden = $('#key-help').hidden = $('#key').disabled = !key;
-  $('#sign-in .error').hidden = true;
-  $('#password').value = $('#key').value = '';
-  all('[data-reveal]').forEach(button => reveal(button, false));
-  $(key ? '#key' : '#email').focus();
-}
-$('#with-email').onclick = () => loginMode(false);
-$('#with-key').onclick = () => loginMode(true);
-
-function passwordForm(container) {
-  container.replaceChildren($('#password-form').content.cloneNode(true));
-  const form = $('#change-password');
-  form.onsubmit = async event => {
-    event.preventDefault();
-    const error = form.querySelector('.error');
-    const submit = form.querySelector('[type=submit]');
-    error.hidden = true;
-    submit.disabled = true;
-    try {
-      const password = $('#new-password').value;
-      if (password !== $('#confirm-password').value) throw new Error('Les mots de passe ne correspondent pas.');
-      await request('/me/password', 'PUT', {current_password: $('#old-password').value, password});
-      form.reset();
-      sessionChanges?.postMessage('logout');
-      sessionStorage.setItem('public-ai:password-changed', '1');
-      location.reload();
-    } catch (err) {
-      error.textContent = err.message;
-      error.hidden = false;
-      submit.disabled = false;
-    }
-  };
-}
-
-$('#profile').onclick = () => {
-  const role = isAdmin() ? 'Administrateur' : 'Lecteur';
-  showDialog('Mon compte', `<dl>
-    ${session.user_id ? `<dt>Nom</dt><dd>${esc(session.name)}</dd><dt>E-mail</dt><dd>${esc(session.email)}</dd>` :
-      '<dt>Connexion</dt><dd>Clé d’accès</dd>'}
-    <dt>Rôle</dt><dd>${role}</dd><dt>Bases accessibles</dt><dd>${bases.length}</dd></dl>
-    <div class="actions">${session.user_id ? '<button class="btn" id="edit-password">Changer le mot de passe</button>' : ''}
-    <button class="btn" id="logout-profile">Se déconnecter</button></div>`);
-  $('#logout-profile').onclick = $('#sign-out').onclick;
-  if (session.user_id) $('#edit-password').onclick = () => {
-    showDialog('Changer le mot de passe', '');
-    passwordForm($('#modal'));
-    $('#old-password').focus();
-  };
-};
-
-$('#sign-in').onsubmit = handle(async () => {
-  const button = $('#sign-in [type=submit]');
-  const errorBox = $('#sign-in .error');
-  errorBox.hidden = true;
-  button.disabled = true;
-  try {
-    const credentials = $('#key').disabled ?
-      { email: $('#email').value.trim(), password: $('#password').value } : { token: $('#key').value.trim() };
-    const data = await request('/session', 'POST', credentials);
-    $('#key').value = $('#password').value = '';
-    sessionChanges?.postMessage('login');
-    await boot(data);
-  } catch (error) {
-    errorBox.hidden = false;
-    errorBox.textContent = error.message;
-    $($('#key').disabled ? '#password' : '#key').focus();
-  } finally { button.disabled = false; }
-});
-
-$('#leave-renew').onclick = $('#sign-out').onclick = handle(async () => {
-  generation?.abort();
-  await request('/session', 'DELETE');
-  sessionId++;
-  sessionChanges?.postMessage('logout');
-  location.reload();
-});
-
-async function boot(data) {
-  try {
-    session = data || await request('/session');
-    all('[data-org]').forEach(el => { el.textContent = session.organization || 'Espace documentaire'; });
-    $('#loading').hidden = true;
-    $('#login').hidden = session.authenticated && !session.must_change_password;
-    $('#app').hidden = !$('#login').hidden;
-    $('#sign-in').hidden = !!session.must_change_password;
-    $('#renew').hidden = !session.must_change_password;
-    if (!session.authenticated) {
-      if (sessionStorage.getItem('public-ai:password-changed')) {
-        sessionStorage.removeItem('public-ai:password-changed');
-        toast('Mot de passe enregistré. Reconnectez-vous avec votre nouveau mot de passe.');
-      }
-      return;
-    }
-    if (session.must_change_password) {
-      $('#renew-email').textContent = session.email;
-      passwordForm($('#renew-form'));
-      $('#old-password').focus();
-      return;
-    }
-    $('#my-documents').hidden = $('#my-name').hidden = !session.user_id;
-    $('#my-name').textContent = session.name || '';
-    $('#administration').hidden = !isAdmin();
-    $('#sidebar').inert = mobile.matches;
-    $('#role').textContent = isAdmin() ? 'Administrateur' : 'Lecteur';
-    $('#sign-out').hidden = !session.auth_required;
-    $('#create').hidden = !isAdmin();
-    $('.reader-info').hidden = isAdmin();
-    refreshStatus();
-    await Promise.all([loadBases(true), loadHistory()]);
-  } catch (error) {
-    $('#login').hidden = $('#app').hidden = true;
-    $('#loading').hidden = $('#retry').hidden = false;
-    $('#loading p').textContent = error.message;
-  }
-}
-$('#retry').onclick = () => location.reload();
-
 function modelLabel(model) {
   if (!model) return 'Serveur local';
   const [family, tag] = model.split(':');
@@ -346,15 +206,10 @@ $('#help').onclick = () => showDialog('Utiliser Public AI', `
     <p>Avec un compte e-mail ou une clé individuelle, vous retrouvez votre historique sur chaque appareil. Avec une clé générale, l’historique est lié au navigateur et la déconnexion vous en fait perdre l’accès. Utilisez le menu de la conversation pour la renommer ou la supprimer. Pour l’exporter en Markdown, ouvrez-la puis utilisez le bouton de téléchargement.</p>
   </div>`);
 
-async function loadBases(first = false) {
-  const ticket = ++baseRequest;
-  const data = await request('/affaires');
-  if (ticket !== baseRequest) return;
-  lastBaseCheck = Date.now();
-  if (!first && JSON.stringify(data.affaires) === JSON.stringify(bases)) return;
+function updateBases(items, first) {
   const liveIds = items => new Set(items.filter(b => b.path_exists !== false).map(b => b.id));
   const previous = liveIds(bases);
-  bases = data.affaires;
+  bases = items;
   const live = liveIds(bases);
   const remaining = [...selected].filter(id => live.has(id));
   if (remaining.length !== selected.size) setScope(remaining, { withdrawn: true });
@@ -364,13 +219,10 @@ async function loadBases(first = false) {
   }
   if (!first && (live.size !== previous.size || [...previous].some(id => !live.has(id)))) {
     // Masquer les anciens titres sans attendre la réponse du serveur, même en cas d’échec.
-    conversations = conversations.filter(c => (c.grounding || []).every(id => live.has(id)));
-    renderHistory();
+    threadList.prune(live);
     loadHistory().catch(report);
   }
-  $('#base-count').textContent = bases.length;
   renderScope();
-  if (lastView === 'catalog') renderCatalog();
 }
 
 function renderScope() {
@@ -415,7 +267,7 @@ function setScope(ids, { opening = false, withdrawn = false } = {}) {
   const next = new Set(ids);
   const changed = next.size !== selected.size || [...selected].some(id => !next.has(id));
   if (changed && !opening) {
-    conversationRequest++;
+    threadList.invalidate();
     if (withdrawn) generation?.abort();
     else if (generation) return toast('Arrêtez la génération avant de changer de bases.');
     if (withdrawn) setWebTerms('');
@@ -581,306 +433,6 @@ function matches(name, query) {
   const fold = s => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
   return fold(name).includes(fold(query.trim()));
 }
-/* Bases documentaires */
-function progress(base) {
-  const idx = base.indexing || {};
-  if (base.path_exists === false) return warning('Le dossier associé est inaccessible.');
-  if (idx.state === 'crawling') return crawlProgress(idx);
-  if (idx.state === 'context') return '<p class="working">Création de la note de contexte…</p>';
-  if (idx.state === 'indexing') {
-    const file = Math.min((idx.done || 0) + 1, idx.total || 1);
-    const page = idx.ocr ? ` · OCR page ${idx.ocr.page}/${idx.ocr.total}` : '';
-    return `<p class="working">Indexation ${Number(file)}/${Number(idx.total || 1)}${esc(page)} · ${esc(idx.file)}</p>`;
-  }
-  if (idx.state === 'error') return warning(idx.error || 'Indexation interrompue. Vérifiez le serveur.');
-  if (idx.failed?.length) return warning(`${count(idx.failed.length, 'fichier')} sans texte indexé.`);
-  return '';
-}
-
-function renderCatalog() {
-  const items = bases.filter(b => matches(b.name, $('#filter').value));
-  const totals = [count(bases.length, 'base')];
-  for (const site of [false, true]) {
-    const group = bases.filter(b => Boolean(b.site_url) === site);
-    if (group.length) totals.push(count(group.reduce((n, b) => n + (b.documents || 0), 0), site ? 'page' : 'document'));
-  }
-  $('#totals').textContent = totals.join(' · ');
-  $('#filter').hidden = !bases.length;
-  const list = $('#list');
-  if (!items.length) {
-    list.innerHTML = `<div class="empty">${icon('folder')}<h3>${bases.length ? 'Aucun résultat' : 'Aucune base documentaire'}</h3>
-      <p>${bases.length ? 'Essayez un autre nom de base.' : isAdmin() ?
-        'Créez une base pour importer des fichiers' + (server.web_sites_enabled ? ', associer un dossier ou indexer un site public.' : ' ou associer un dossier.') :
-        'Contactez votre administrateur pour ajouter des documents.'}</p></div>`;
-    return;
-  }
-  list.innerHTML = items.map(b => `<article class="base" data-id="${esc(b.id)}">
-    <div class="base-info">
-      <span class="avatar">${icon(b.site_url ? 'globe' : 'folder')}</span>
-      <div><h2>${esc(b.name)}</h2>
-      <p class="caption">${count(b.documents, b.site_url ? 'page' : 'document')} · ${count(b.chunks, 'extrait')}${b.has_context ? ' · Note de contexte' : ''}</p>
-      ${b.site_url ? siteInfo(b, server.web_sites_enabled) : ''}
-      ${isAdmin() ? `<p class="path">Identifiant <code>${esc(b.id)}</code>${b.path && !b.site_url ? ' · ' + esc(b.path) : ''}</p>` : ''}${progress(b)}</div>
-      <button class="btn" data-action="ask">Interroger ${icon('arrow')}</button>
-    </div>
-    <div class="base-actions">
-      <button class="link" data-action="files">${icon('doc')}${b.site_url ? 'Pages' : 'Documents'}</button>
-      <button class="link" data-action="context">${icon('edit')}Contexte</button>
-      ${isAdmin() ? `${b.site_url ? '' : `<button class="link" data-action="upload">${icon('upload')}Importer</button>`}
-       <button class="link" data-action="rescan" ${indexBusy(b) || (b.site_url && !server.web_sites_enabled) ? 'disabled' : ''}>${icon('refresh')}Synchroniser</button>
-       <button class="bare danger" data-action="remove" aria-label="Retirer la base ${esc(b.name)}" title="Retirer cette base">${icon('trash')}</button>` : ''}
-    </div>
-  </article>`).join('');
-}
-$('#filter').oninput = renderCatalog;
-$('#list').onclick = handle(async e => {
-  const button = e.target.closest('button');
-  if (!button) return;
-  const base = bases.find(b => b.id === button.closest('.base').dataset.id);
-  if (!base) return;
-  switch (button.dataset.action) {
-    case 'ask':
-      if (generation) return toast('Arrêtez la génération en cours avant de changer de conversation.');
-      setScope([base.id]);
-      newConversation();
-      break;
-    case 'files': await documentsForBase(base); break;
-    case 'context': await contextEditor(base); break;
-    case 'upload': uploadDialog(base); break;
-    case 'remove': confirmRemove(base); break;
-    case 'rescan': {
-      button.disabled = true;
-      button.textContent = 'Synchronisation…';
-      try {
-        const result = await request(baseURL(base.id) + '/rescan', 'POST');
-        if (result.error) throw new Error(result.error);
-        if (result.status === 'pending') {
-          watchUntil = Date.now() + 30000;
-          toast('Actualisation du site en cours.');
-        } else toast(result.failed?.length ? `Échec de lecture pour ${count(result.failed.length, 'fichier')}.` : 'Synchronisation effectuée.');
-      } finally {
-        renderCatalog();
-        await loadBases();
-      }
-    }
-  }
-});
-
-function createBase() {
-  let mode = 'files';
-  showDialog('Nouvelle base documentaire', `<form id="create-base">
-    <p class="lead">Toutes les personnes connectées disposant de l’accès à cette base pourront consulter ses documents.</p>
-    <label for="base-name">Nom de la base</label>
-    <input id="base-name" required autofocus maxlength="120" placeholder="Ex. Délibérations du conseil municipal">
-    <div class="source-tabs" role="group" aria-label="Source des documents">
-      <button type="button" data-mode="files" aria-pressed="true">${icon('upload')}Fichiers</button>
-      <button type="button" data-mode="folder" aria-pressed="false">${icon('folder')}Dossier serveur</button>
-      ${server.web_sites_enabled ? `<button type="button" data-mode="site" aria-pressed="false">${icon('globe')}Site internet</button>` : ''}
-    </div>
-    <p data-panel="files">Vous pourrez sélectionner plusieurs fichiers après la création de la base.</p>
-    <div data-panel="folder" hidden>
-      <label for="base-path">Chemin dans ${esc(server.root || '/documents')}</label>
-      <input id="base-path" maxlength="4096" placeholder="Ex. services/urbanisme" spellcheck="false">
-      <p class="caption">Indiquez un dossier existant. Ses modifications seront indexées automatiquement.</p>
-    </div>
-    <div data-panel="site" hidden>
-      <label for="site-url">Adresse publique du site ou de la rubrique</label>
-      <input id="site-url" type="url" maxlength="2048" placeholder="https://www.exemple.fr/" autocomplete="off" spellcheck="false" aria-describedby="site-hint">
-      <p class="caption" id="site-hint">Indiquez l’adresse HTTPS finale du site ou d’une rubrique, sans identifiant ni paramètres. Public AI indexe les pages HTML publiques accessibles et conserve les liens vers les formulaires détectés. La copie locale se synchronise chaque jour.</p>
-    </div>
-    <div class="actions"><button type="button" class="btn" data-close>Annuler</button>
-      <button type="submit" class="btn primary">Créer la base</button></div></form>`);
-  const choose = next => {
-    mode = next;
-    for (const button of all('#create-base [data-mode]')) button.setAttribute('aria-pressed', String(mode === button.dataset.mode));
-    for (const panel of all('#create-base [data-panel]')) {
-      panel.hidden = mode !== panel.dataset.panel;
-      const field = panel.querySelector('input');
-      if (field) {
-        field.disabled = panel.hidden;
-        field.required = !panel.hidden;
-      }
-    }
-    $('#modal-error').hidden = true;
-  };
-  choose(mode);
-  for (const button of all('#create-base [data-mode]')) button.onclick = () => choose(button.dataset.mode);
-  $('#create-base').onsubmit = dialogAction(async () => {
-    const path = mode === 'folder' ? $('#base-path').value.trim() : '';
-    const site = mode === 'site' ? $('#site-url').value.trim() : '';
-    const name = $('#base-name').value.trim();
-    if (!name) throw new Error('Saisissez un nom de base.');
-    if (mode === 'folder' && !path) throw new Error('Indiquez le chemin du dossier.');
-    if (mode === 'site' && !site) throw new Error('Indiquez une adresse HTTPS.');
-    const base = await request('/affaires', 'POST', { name, ...(path ? {path} : {}), ...(site ? {site_url: site} : {}) });
-    $('#filter').value = '';
-    watchUntil = Date.now() + 30000;
-    setScope([base.id]);
-    modal.close();
-    await loadBases();
-    if (mode === 'files') uploadDialog(base);
-    else {
-      showView('catalog');
-      toast(site ? 'Base créée. Vous pourrez interroger les pages dès leur indexation.' : 'Base créée. L’indexation démarre en arrière-plan.');
-    }
-  });
-}
-$('#create').onclick = createBase;
-
-function confirmRemove(base) {
-  showDialog('Retirer la base', `<p>Retirer « ${esc(base.name)} » pour tous les utilisateurs&nbsp;? ${base.site_url ? 'La copie locale des pages sera supprimée.' : 'Les documents d’origine resteront sur le serveur.'} Les conversations liées seront conservées en base de données mais ne seront plus consultables.</p>
-    <div class="actions"><button class="btn" data-close>Annuler</button>
-    <button class="btn primary danger" id="remove">Retirer de l’index</button></div>`);
-  $('#remove').onclick = dialogAction(async () => {
-    await request(baseURL(base.id), 'DELETE');
-    modal.close();
-    await loadBases();
-    setScope(selected);
-    toast('Base retirée.');
-  });
-}
-
-async function documentsForBase(base, query = '') {
-  const { documents } = await request(baseURL(base.id) + '/documents');
-  showDialog(base.name, `
-    <p class="lead">${base.site_url ? count(documents.length, 'page') + ' dans la copie locale. Les liens ouvrent le site public.' : count(documents.length, 'document') + ' dans le dossier'}</p>
-    <input type="search" id="doc-filter" placeholder="Rechercher…" aria-label="${base.site_url ? 'Filtrer les pages' : 'Filtrer les documents'}" autofocus>
-    <div class="doc-list"></div>
-    <div class="actions"><button id="refresh-docs" class="btn">${icon('refresh')}Actualiser</button>
-    ${isAdmin() && !base.site_url ? `<button class="btn primary" id="import">${icon('upload')}Importer</button>` : ''}</div>`, true);
-  const field = $('#doc-filter');
-  const list = $('.doc-list');
-  field.value = query;
-  const filter = () => {
-    // Filtrer toute la copie, mais ne pas créer des milliers de liens d’un coup.
-    const term = field.value.trim();
-    const found = term ? documents.filter(doc => matches(doc.name + ' ' + (doc.url || ''), term)) : documents;
-    list.scrollTop = 0;
-    list.innerHTML = found.length ? '' : `<p class="lead">${base.site_url ? 'Aucune page trouvée.' : 'Aucun document trouvé.'}</p>`;
-    const more = document.createElement('button');
-    more.className = 'link';
-    let start = 0;
-    const append = () => {
-      more.remove();
-      const batch = found.slice(start, start + 100);
-      list.insertAdjacentHTML('beforeend', batch.map(doc => `<div>${doc.url ? externalLink(doc.url, doc.name) : docLink(base.id, doc.name)}
-        <span class="caption">${bytes(doc.size)} · ${doc.indexed ? 'Indexé' : 'Non indexé'}</span></div>`).join(''));
-      start += batch.length;
-      if (start < found.length) {
-        more.textContent = `Afficher la suite (${start} sur ${found.length})`;
-        list.append(more);
-      }
-    };
-    more.onclick = append;
-    append();
-  };
-  field.oninput = filter;
-  $('#refresh-docs').onclick = dialogAction(() => documentsForBase(base, field.value));
-  if ($('#import')) $('#import').onclick = () => uploadDialog(base);
-  filter();
-}
-
-function uploadDialog(base) {
-  const destinations = bases.filter(b => !b.site_url);
-  if (!destinations.length) return createBase();
-  const id = base?.id || [...selected][0];
-  const limit = server.max_upload_mb;
-  const accept = fileInput.accept;
-  showDialog('Importer des documents', `<form id="upload">
-    <label for="destination">Base de destination</label>
-    <select id="destination">${destinations.map(b => `<option value="${esc(b.id)}" ${b.id === id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select>
-    <label for="files" class="drop">
-      ${icon('upload')}<strong>Déposez vos fichiers ou cliquez pour les choisir</strong>
-      <span>PDF, DOCX, ODT, XLSX, CSV, TXT et MD${limit ? ` · ${Number(limit)} Mo maximum par fichier` : ''}</span>
-      <input id="files" type="file" accept="${accept}" multiple>
-    </label>
-    <div id="queue"></div>
-    <p class="caption">Chaque fichier sera visible par toutes les personnes connectées disposant de l’accès à cette base. Les fichiers existants sont conservés.</p>
-    <p role="status" id="upload-progress"></p>
-    <div class="actions"><button type="button" class="btn" data-close>Fermer</button>
-      <button type="submit" class="btn primary" disabled>Importer</button></div></form>`);
-  let files = [];
-  const submit = $('#upload [type=submit]');
-  const renderFiles = () => {
-    $('#queue').innerHTML = files.map(f => `<p>${esc(f.name)} · ${bytes(f.size)}</p>`).join('');
-    submit.disabled = !files.length;
-    submit.textContent = files.length ? `Importer (${files.length})` : 'Importer';
-  };
-  $('#files').onchange = e => { files = [...e.target.files]; renderFiles(); };
-  $('.drop').ondragover = e => { e.preventDefault(); $('.drop').classList.add('over'); };
-  $('.drop').ondragleave = () => $('.drop').classList.remove('over');
-  $('.drop').ondrop = e => {
-    e.preventDefault();
-    $('.drop').classList.remove('over');
-    if (locked) return;
-    $('#files').value = '';
-    files = [...e.dataTransfer.files];
-    renderFiles();
-  };
-  $('#upload').onsubmit = dialogAction(async () => {
-    const target = $('#destination').value;
-    const failed = [], errors = [];
-    let done = 0;
-    for (const [i, file] of files.entries()) {
-      $('#upload-progress').textContent = `Envoi ${i + 1}/${files.length} · ${file.name}`;
-      try {
-        if (limit && file.size > limit * 1024 ** 2) throw new Error('Fichier trop volumineux.');
-        if (!accept.split(',').some(ext => file.name.toLowerCase().endsWith(ext))) throw new Error('Format non accepté.');
-        const data = new FormData();
-        data.append('file', file);
-        await request(baseURL(target) + '/documents', 'POST', data);
-        done++;
-      } catch (error) {
-        failed.push(file);
-        errors.push(`${file.name} — ${error.message}`);
-      }
-    }
-    const summary = `${count(done, 'fichier')} reçu${done > 1 ? 's' : ''}.${done ? ' Indexation en arrière-plan.' : ''}`;
-    if (done) watchUntil = Date.now() + 30000;
-    if (done && !messages.length && !generation) setScope([target]);
-    if (failed.length) {
-      files = failed;
-      $('#files').value = '';
-      renderFiles();
-      $('#upload-progress').textContent = summary;
-      report(new Error(errors.join('\n')));
-    } else {
-      modal.close();
-      toast(summary);
-    }
-    await loadBases();
-  });
-}
-
-async function contextEditor(base) {
-  const url = baseURL(base.id) + '/context';
-  const data = await request(url);
-  showDialog('Note de contexte', `<p class="lead">Cette note accompagne les questions sur la base « ${esc(base.name)} ».</p>
-    <textarea id="note" rows="12" maxlength="50000" aria-label="Note de contexte" placeholder="Aucune note pour cette base." ${isAdmin() ? '' : 'readonly'}>${esc(data.content)}</textarea>
-    ${isAdmin() ? `<div class="actions">
-      <button class="btn" id="regenerate">${icon('refresh')}Régénérer</button>
-      <button class="btn primary" id="save">Enregistrer</button></div>
-      <div id="replace" hidden><p>La régénération remplacera la note enregistrée et les modifications en cours.</p>
-      <div class="actions"><button class="btn" id="keep">Annuler</button><button class="btn primary danger" id="confirm">Remplacer la note</button></div></div>` : ''}`, true);
-  if (!isAdmin()) return;
-  $('#save').onclick = dialogAction(async () => {
-    await request(url, 'PUT', { content: $('#note').value });
-    modal.close();
-    toast('Note enregistrée.');
-    await loadBases();
-  });
-  $('#regenerate').onclick = () => { $('#replace').hidden = false; $('#keep').focus(); };
-  $('#keep').onclick = () => { $('#replace').hidden = true; };
-  $('#confirm').onclick = dialogAction(async () => {
-    $('#confirm').textContent = 'Génération…';
-    try {
-      $('#note').value = (await request(url + '/regenerate', 'POST')).content;
-      $('#replace').hidden = true;
-      $('#regenerate').textContent = 'Note régénérée';
-      await loadBases();
-    } finally { $('#confirm').textContent = 'Remplacer la note'; }
-  });
-}
 
 $('#lookup-form').onsubmit = handle(async () => {
   const message = $('#query').value.trim();
@@ -899,33 +451,6 @@ $('#lookup-form').onsubmit = handle(async () => {
   }
 });
 
-/* Le serveur associe chaque fil à son propriétaire et conserve son historique. */
-async function loadHistory() {
-  const ticket = ++historyRequest;
-  const data = await request('/conversations');
-  if (ticket !== historyRequest) return;
-  conversations = data.conversations;
-  renderHistory();
-}
-
-function renderHistory() {
-  const items = conversations.filter(c => matches(c.title, $('#history-query').value));
-  $('#history').innerHTML = items.map(c => `<div class="history-item ${c.id === current ? 'active' : ''}" data-id="${esc(c.id)}">
-    <button class="open-conversation" title="${esc(c.title)}">${icon('chat')}<span>${esc(c.title)}</span></button>
-    <button class="bare" aria-label="Options de la conversation ${esc(c.title)}" title="Options">${icon('more')}</button>
-  </div>`).join('') || `<p>${conversations.length ? 'Aucune conversation trouvée.' : 'Vos conversations apparaîtront ici.'}</p>`;
-}
-
-$('#filter-history').onclick = () => {
-  const filter = $('#history-query');
-  filter.hidden = !filter.hidden;
-  $('#filter-history').setAttribute('aria-expanded', String(!filter.hidden));
-  filter.value = '';
-  if (!filter.hidden) filter.focus();
-  renderHistory();
-};
-$('#history-query').oninput = renderHistory;
-
 function resetThread() {
   setAttachment(null);
   setWebTerms('');
@@ -940,7 +465,7 @@ function resetThread() {
 
 function newConversation() {
   if (generation) return toast('Arrêtez la génération en cours avant de changer de conversation.');
-  conversationRequest++;
+  threadList.invalidate();
   current = null;
   messages = [];
   resetThread();
@@ -956,17 +481,8 @@ function usePersonalDocument(document) {
   setAttachment({personalId: document.id, name: document.name, size: document.size});
   input.focus();
 }
-$('#history').onclick = handle(async e => {
-  const button = e.target.closest('button');
-  if (!button) return;
-  if (generation) return toast('Arrêtez la génération en cours avant de changer de conversation.');
-  const id = button.closest('[data-id]').dataset.id;
-  const item = conversations.find(c => c.id === id);
-  if (!item) return;
-  if (!button.classList.contains('open-conversation')) return conversationOptions(item);
-  const ticket = ++conversationRequest;
-  const data = await request(conversationURL(id));
-  if (ticket !== conversationRequest || generation) return;
+
+function openThread(id, data) {
   current = id;
   messages = data.messages || [];
   resetThread();
@@ -976,66 +492,7 @@ $('#history').onclick = handle(async e => {
   messages.forEach(addMessage);
   renderHistory();
   scrollThread();
-});
-
-function conversationOptions(item) {
-  const url = conversationURL(item.id);
-  showDialog('Modifier la conversation', `<form id="rename">
-    <label for="title">Titre</label>
-    <input id="title" value="${esc(item.title)}" required maxlength="120" autofocus>
-    <div class="actions"><button type="button" class="link danger" id="delete">${icon('trash')}Supprimer</button>
-    <button type="submit" class="btn primary">Enregistrer</button></div></form>`);
-  $('#rename').onsubmit = dialogAction(async () => {
-    const title = $('#title').value.trim();
-    if (!title) throw new Error('Le titre est obligatoire.');
-    await request(url, 'PUT', { title });
-    modal.close();
-    await loadHistory();
-  });
-  $('#delete').onclick = () => {
-    showDialog('Supprimer la conversation', `<p>Supprimer définitivement « ${esc(item.title)} », ses messages et ses pièces jointes&nbsp;?</p>
-      <div class="actions"><button class="btn" data-close>Annuler</button>
-      <button class="btn danger primary" id="confirm">Supprimer</button></div>`);
-    $('#confirm').onclick = dialogAction(async () => {
-      await request(url, 'DELETE');
-      modal.close();
-      if (current === item.id) newConversation();
-      await loadHistory();
-    });
-  };
 }
-
-$('#export').onclick = () => {
-  const title = conversations.find(c => c.id === current)?.title || 'Conversation';
-  const lines = [`# ${title}`, session.organization, new Date().toLocaleDateString('fr-FR')];
-  for (const m of messages) {
-    if (m.role === 'user') {
-      lines.push('## Question', m.content);
-      if (m.attachment) lines.push('Pièce jointe · ' + pageLabel({ title: m.attachment.name }, 'markdown'));
-      continue;
-    }
-    const refs = pageReferences(m.sources);
-    lines.push('## Réponse', cite(m.content, refs, 'markdown'));
-    for (const item of m.warnings || []) lines.push(`> ${cite(item, refs, 'markdown')}`);
-    if (m.verdict?.verdict) {
-      const method = m.verdict.method === 'extractive' ? 'Contrôle des extraits' : 'Contrôle automatique';
-      lines.push(`${method} · ${m.verdict.verdict}`);
-    }
-    for (const source of m.sources || []) {
-      const label = source.kind === 'web' || source.kind === 'site'
-        ? pageLabel(pageReference(source), 'markdown') : pageLabel({ title: source.source }, 'markdown');
-      lines.push(`- ${label}${source.page ? ` · p. ${source.page}` : ''}`);
-    }
-  }
-  // Le lecteur Markdown utilisé pour ouvrir l’export peut interpréter le HTML.
-  const text = lines.join('\n\n').replace(/</g, '&lt;').replace(/!\[/g, '!\\[');
-  const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = 'conversation-public-ai.md';
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-};
 
 function scrollThread() {
   const chat = $('#chat');
@@ -1129,24 +586,6 @@ input.onkeydown = e => {
   }
 };
 
-async function readEvents(response, receive) {
-  if (!response.body) throw new Error('Réponse vide du serveur.');
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      buffer += decoder.decode(value, { stream: !done });
-      const lines = buffer.split('\n');
-      buffer = lines.pop();
-      if (done) lines.push(buffer);
-      for (const line of lines) if (line.trim()) receive(JSON.parse(line));
-      if (done) return;
-    }
-  } finally { reader.releaseLock(); }
-}
-
 function pending(row, controller) {
   const response = row.querySelector('.response');
   response.innerHTML = `<div class="md"></div><div class="pending">
@@ -1176,18 +615,6 @@ function pending(row, controller) {
   };
 }
 
-function sendQuestion(payload, signal) {
-  if (attachment instanceof File) {
-    const form = new FormData();
-    form.append('file', attachment);
-    form.append('payload', JSON.stringify(payload));
-    return request('/chat/attachment', 'POST', form, signal);
-  }
-  if (attachment?.personalId) payload.personal_document_id = attachment.personalId;
-  else if (attachment) payload.attachment_id = attachment.id;
-  return request('/chat', 'POST', payload, signal);
-}
-
 function lockQuestion(value) {
   for (const control of questionForm.querySelectorAll('button, input')) control.disabled = value;
 }
@@ -1201,7 +628,7 @@ questionForm.onsubmit = handle(async () => {
   }
   const web = webTerms ? { web_query: webTerms } : {};
   setWebTerms('');
-  conversationRequest++;
+  threadList.invalidate();
   const affaires = [...selected];
   const controller = new AbortController();
   generation = controller;
@@ -1224,31 +651,12 @@ questionForm.onsubmit = handle(async () => {
       }, controller.signal);
       controller.signal.throwIfAborted();
       current = data.id;
-      conversations.unshift(data);
-      renderHistory();
+      threadList.remember(data);
     }
-    const response = await sendQuestion({ message, affaires, conversation_id: current, ...web }, controller.signal);
-    let completed = false;
-    await readEvents(response, event => {
-      switch (event.type) {
-        case 'status': pendingView.status(event.text); break;
-        case 'attachment': user.attachment = event.attachment; break;
-        case 'sources':
-          draft.sources = event.sources || [];
-          if (draft.content) pendingView.update(draft);
-          break;
-        case 'retrieval': draft.probes = event.probes || []; break;
-        case 'warning': draft.warnings.push(event.text); break;
-        case 'token': draft.content += event.text; pendingView.update(draft); break;
-        case 'revised': draft.content = event.text; pendingView.update(draft); break;
-        case 'verdict': draft.verdict = event; break;
-        case 'error': throw new Error(event.text || 'Échec de la génération.');
-        case 'done': completed = true; break;
-      }
+    await streamQuestion({
+      payload: { message, affaires, conversation_id: current, ...web },
+      attachment, signal: controller.signal, user, draft, view: pendingView
     });
-    controller.signal.throwIfAborted();
-    if (!completed) throw new Error('La connexion a été interrompue avant la fin de la réponse.');
-    if (!draft.content.trim() && !draft.warnings.length) throw new Error('Le moteur n’a renvoyé aucune réponse.');
     pendingView.close();
     if (draft.content.trim()) {
       if (user.attachment?.id) {
@@ -1278,18 +686,42 @@ questionForm.onsubmit = handle(async () => {
   }
 });
 
+// Point d’assemblage. Les propriétés variables restent lues à la demande.
+const ui = {
+  $, all, modal, handle, showDialog, dialogAction, toast, report,
+  matches, showView, mobile, isLocked: () => locked
+};
+const isGenerating = () => Boolean(generation);
+const streamQuestion = createChatStream(request);
+const threadList = createHistory({
+  ui, request, isGenerating, newConversation, openThread,
+  organization: () => session.organization,
+  currentId: () => current, getMessages: () => messages
+});
+const { loadHistory, renderHistory } = threadList;
+const { loadBases, renderCatalog, createBase, poll } = createCatalog({
+  ui, request, isAdmin, indexBusy, setScope, newConversation, isGenerating,
+  getServer: () => server, acceptedTypes: () => fileInput.accept,
+  getSelection: () => selected, onBases: updateBases,
+  canSelectDestination: () => !messages.length && !generation,
+  visible: () => lastView === 'catalog',
+  canPoll: () => !document.hidden && session.authenticated &&
+    !session.must_change_password && $('#loading').hidden
+});
+const { boot } = createLogin({
+  ui, request,
+  updateSession: data => { session = data; },
+  endSession: () => { sessionId++; },
+  stopGeneration: () => generation?.abort(),
+  baseCount: () => bases.length,
+  onReady: () => {
+    refreshStatus();
+    return Promise.all([loadBases(true), loadHistory()]);
+  }
+});
+
 const appReady = boot();
-let polling = false;
-setInterval(async () => {
-  if (document.hidden || !session.authenticated || session.must_change_password || polling || !$('#loading').hidden) return;
-  // Suivre de près les imports et synchronisations. Espacer ensuite les requêtes
-  // pour limiter le trafic lorsque de nombreux agents gardent leur fenêtre ouverte.
-  const follow = Date.now() < watchUntil || bases.some(indexBusy);
-  if (!follow && Date.now() - lastBaseCheck < (lastView === 'catalog' ? 15000 : 60000)) return;
-  polling = true;
-  try { await loadBases(); } catch { /* Le contrôle de l’état du serveur signale les pannes. */ }
-  finally { polling = false; }
-}, 5000);
+setInterval(poll, 5000);
 setInterval(() => {
   if (!document.hidden && session.authenticated && !session.must_change_password) refreshStatus();
 }, 30000);

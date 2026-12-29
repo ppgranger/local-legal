@@ -8,8 +8,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && pip check
-COPY *.py ./
-COPY frontend ./frontend
+# Le service utilise l’UID de l’hôte. Même avec un umask privé à la copie,
+# ses sources et les ressources publiques doivent rester lisibles dans l’image.
+COPY --chmod=0644 *.py ./
+COPY --chmod=0644 frontend/*.html frontend/*.css frontend/*.svg frontend/*.js ./frontend/
 USER 1000:1000
 EXPOSE 8000
 # Un seul processus partage les observateurs et les sessions entre les requêtes.

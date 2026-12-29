@@ -42,7 +42,9 @@ def test_visit(tmp_path: pathlib.Path, width: int) -> None:
         expect = sync_api.expect
         page.goto(SITE)
         expect(page.locator("#thread")).to_contain_text("80 places")
-        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert page.evaluate(
+            "document.documentElement.scrollWidth <= innerWidth"
+        )
         page.locator(".sources summary").click()
         with page.expect_download() as download:
             page.locator(".sources a").first.click()
@@ -59,7 +61,9 @@ def test_visit(tmp_path: pathlib.Path, width: int) -> None:
         expect(page.locator("#thread")).to_contain_text("65 participants")
         page.locator("#attach").click()
         page.locator("#demo-sample .btn").first.click()
-        expect(page.locator("#attachment-name")).to_have_text("note-accueil.txt")
+        expect(page.locator("#attachment-name")).to_have_text(
+            "note-accueil.txt"
+        )
 
         selector = page.locator("#demo-profile")
         selector.select_option("lina")

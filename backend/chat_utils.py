@@ -1,8 +1,14 @@
-"""
-Fonctions de traitement des échanges, testables sans base de données ni Ollama.
-"""
+"""Traitement des échanges sans accès au stockage ni à Ollama."""
 
 import re
+from collections.abc import Sequence
+
+import chat_types
+
+NO_EXTRACTS = (
+    "Aucun extrait trouvé. Vérifiez l’indexation "
+    "ou sélectionnez une autre base."
+)
 
 _ALLOWED_ROLES = {"user", "assistant"}
 
@@ -12,12 +18,11 @@ _TAG_RE = re.compile(r"</?(?:analyse|reponse)>", re.IGNORECASE)
 
 
 def split_reasoning(raw: str) -> tuple[str, str]:
-    """Sépare le bloc <analyse> (raisonnement) du bloc <reponse> (réponse finale).
+    """Sépare l’analyse éphémère de la réponse à conserver.
 
-    Retourne (analyse, reponse). Robuste aux balises manquantes :
-    - sans <reponse>…</reponse>, la réponse = tout ce qui suit </analyse> ;
-    - sans aucune balise, tout est considéré comme la réponse.
-    Sert à ne persister/afficher QUE la réponse (le raisonnement reste éphémère).
+    Returns:
+        L’analyse et la réponse, séparées si le modèle fournit les balises
+        attendues. Sans balise, le texte complet reste dans la réponse.
     """
     if not raw:
         return "", ""
@@ -33,22 +38,31 @@ def split_reasoning(raw: str) -> tuple[str, str]:
     return analyse, reponse
 
 
-def sanitize_history(history: list[dict], max_messages: int) -> list[dict]:
-    """Nettoie l'historique client avant de le réinjecter dans le prompt :
+def sanitize_history(
+    history: Sequence[object], max_messages: int
+) -> list[chat_types.Message]:
+    """Ne conserve que les messages utilisateur et assistant non vides.
 
-    - ne garde que les messages `user`/`assistant` bien formés (le rôle `system`
-      est réservé au backend : un client ne doit pas pouvoir en injecter) ;
-    - réduit chaque message à `{role, content}` (on jette `sources`, etc.) ;
-    - plafonne aux `max_messages` derniers messages pour ne pas dépasser la
-      fenêtre de contexte du modèle sur une longue conversation.
+    Args:
+        history: Historique non fiable provenant du navigateur ou du stockage.
+        max_messages: Nombre de messages récents à conserver. Une valeur
+            négative conserve tous les messages valides.
+
+    Returns:
+        Chaque message réduit à son rôle et son contenu.
     """
-    clean: list[dict] = []
+    clean: list[chat_types.Message] = []
     for m in history:
         if not isinstance(m, dict):
             continue
         role = m.get("role")
         content = m.get("content")
-        if role in _ALLOWED_ROLES and isinstance(content, str) and content.strip():
+        if (
+            isinstance(role, str)
+            and role in _ALLOWED_ROLES
+            and isinstance(content, str)
+            and content.strip()
+        ):
             clean.append({"role": role, "content": content})
     if max_messages == 0:
         return []
@@ -57,19 +71,22 @@ def sanitize_history(history: list[dict], max_messages: int) -> list[dict]:
     return clean
 
 
-def missing_context_warning(has_passages: bool, has_selection: bool = True) -> str | None:
+def missing_context_warning(
+    has_passages: bool, has_selection: bool = True
+) -> str | None:
+    """Signale une absence de source ou de sélection."""
     if has_passages:
         return None
     if not has_selection:
-        return "Sélectionnez une base documentaire. La réponse du modèle seul est désactivée."
-    return "Aucun extrait trouvé. Vérifiez l’indexation ou sélectionnez une autre base."
+        return (
+            "Sélectionnez une base documentaire. "
+            "La réponse du modèle seul est désactivée."
+        )
+    return NO_EXTRACTS
 
 
 def uncited_answer_warning(answer: str, source_names: list[str]) -> str | None:
-    """Garde-fou n°2 (après génération) : des pièces ont été fournies au modèle,
-    mais la réponse ne cite explicitement aucune d'elles → risque d'affirmation
-    non étayée. Détection par présence d'un marqueur de citation ([Source…],
-    « p.N ») ou du nom d'une pièce dans la réponse."""
+    """Repère les réponses sans marqueur de source, de page ou de fichier."""
     if not source_names:
         return None
     a = (answer or "").lower()
@@ -83,3 +100,21 @@ def uncited_answer_warning(answer: str, source_names: list[str]) -> str | None:
         "La réponse ne cite pas de source reconnue. "
         "Vérifiez les noms des documents et les extraits ci-dessous."
     )
+
+
+def form_link(answer: str, sources: list[chat_types.Source]) -> str:
+    """Renvoie le lien si les pages citées comportent un seul formulaire."""
+    forms = []
+    for source in sources:
+        if source.get("provider") != "direct" and source.get("kind") != "site":
+            continue
+        if f"[{source['source']}]" not in answer:
+            continue
+        if url := source.get("form_url"):
+            forms.append(("Formulaire de réservation", url))
+        if url := source.get("document_url"):
+            forms.append(("Formulaire de pré-inscription", url))
+    if len(forms) != 1:
+        return ""
+    label, url = forms[0]
+    return f"\n\n{label} : {url}"

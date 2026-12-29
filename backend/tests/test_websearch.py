@@ -1,10 +1,11 @@
 """Vérification hors ligne du contrat DuckDuckGo et des liens retournés."""
 
 import asyncio
-from urllib.parse import parse_qs
+from urllib import parse
 
 import httpx
 import pytest
+
 import websearch
 
 
@@ -22,7 +23,11 @@ def engine(monkeypatch):
             return reply
         if reply is None:
             await asyncio.sleep(10)
-        return httpx.Response(200, headers={"Content-Type": "text/html; charset=UTF-8"}, text=reply)
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "text/html; charset=UTF-8"},
+            text=reply,
+        )
 
     def factory(**kwargs):
         assert kwargs["trust_env"] is kwargs["follow_redirects"] is False
@@ -34,7 +39,8 @@ def engine(monkeypatch):
 
 def result(href, snippet="Extrait", extra=""):
     return (
-        f'<div class="result {extra}"><a href="{href}" class="result__a">Aide &amp; <b>emploi</b></a>'
+        f'<div class="result {extra}">'
+        f'<a href="{href}" class="result__a">Aide &amp; <b>emploi</b></a>'
         f'<a class="result__snippet">{snippet}</a></div>'
     )
 
@@ -45,7 +51,8 @@ async def test_only_one_post_with_question_and_no_followup(engine):
     url = "https://www.service-public.fr/aide?id=3"
     responses.append(
         result(
-            "//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.service-public.fr%2Faide%3Fid%3D3&amp;x=1",
+            "//duckduckgo.com/l/?uddg=https%3A%2F%2F"
+            "www.service-public.fr%2Faide%3Fid%3D3&amp;x=1",
             "Une <b>aide</b><br>ici.",
         )
         + result(url)
@@ -55,14 +62,21 @@ async def test_only_one_post_with_question_and_no_followup(engine):
     )
     assert await websearch.web_search(query) == [
         {"url": url, "title": "Aide & emploi", "snippet": "Une aide ici."},
-        {"url": "https://deux.fr", "title": "Aide & emploi", "snippet": "Extrait"},
+        {
+            "url": "https://deux.fr",
+            "title": "Aide & emploi",
+            "snippet": "Extrait",
+        },
     ]
     assert len(requests) == 1
     request = requests[0]
     assert request.method == "POST"
     assert str(request.url) == "https://html.duckduckgo.com/html/"
-    assert parse_qs(request.content.decode()) == {"q": [query]}
-    assert "authorization" not in request.headers and "cookie" not in request.headers
+    assert parse.parse_qs(request.content.decode()) == {"q": [query]}
+    assert (
+        "authorization" not in request.headers
+        and "cookie" not in request.headers
+    )
 
 
 async def test_ignore_unusable_links_without_dns(engine):
@@ -102,16 +116,25 @@ async def test_empty_and_bounded_results(engine):
     assert not requests
     responses.append('<div class="no-results__message">Aucun résultat</div>')
     assert await websearch.web_search("question") == []
-    responses.append("".join(result(f"https://public.fr/{i}", "x" * 1500) for i in range(20)))
+    responses.append(
+        "".join(result(f"https://public.fr/{i}", "x" * 1500) for i in range(20))
+    )
     items = await websearch.web_search("question", 99)
-    assert len(items) == 10 and all(len(item["snippet"]) == 800 for item in items)
+    assert len(items) == 10 and all(
+        len(item["snippet"]) == 800 for item in items
+    )
 
 
-async def test_errors_are_explicit_and_never_expose_the_question(engine, caplog):
+async def test_errors_are_explicit_and_never_expose_the_question(
+    engine, caplog
+):
     requests, responses = engine
     query = "Question confidentielle"
     for reply, reason in (
-        (httpx.Response(302, headers={"Location": "https://other.fr/"}), "indisponible"),
+        (
+            httpx.Response(302, headers={"Location": "https://other.fr/"}),
+            "indisponible",
+        ),
         (httpx.Response(202, text=query), "vérification humaine"),
         (httpx.Response(429), "limite"),
         (httpx.Response(503), "indisponible"),
@@ -119,8 +142,14 @@ async def test_errors_are_explicit_and_never_expose_the_question(engine, caplog)
         (httpx.ConnectError(query), "Connexion"),
         (httpx.ReadTimeout(query), "Délai"),
         ("<html>Page inconnue</html>", "Format"),
-        ('<form id="challenge-form"></form>' + result("https://public.fr"), "vérification humaine"),
-        (result("https://public.fr") + "x" * websearch._MAX_BYTES, "trop volumineuse"),
+        (
+            '<form id="challenge-form"></form>' + result("https://public.fr"),
+            "vérification humaine",
+        ),
+        (
+            result("https://public.fr") + "x" * websearch._MAX_BYTES,
+            "trop volumineuse",
+        ),
     ):
         requests.clear()
         responses.append(reply)

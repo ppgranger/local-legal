@@ -5,16 +5,17 @@ lors de l’insertion. Les tests vérifient aussi les préfixes des modèles E5,
 modèle demandé et l’emploi de /api/embed pour les questions et les passages.
 """
 
-import config
-import embeddings
 import httpx
 import pytest
 
+import config
+import embeddings
+
 
 class _StubClient:
-    """Remplace httpx.AsyncClient, enregistre les requêtes et renvoie des vecteurs fictifs.
+    """Enregistre les requêtes HTTP et renvoie des vecteurs fictifs.
 
-    Les deux formats de réponse permettent de vérifier quelle route a été appelée.
+    Le format reçu identifie la route appelée.
     """
 
     def __init__(self, sink):
@@ -41,7 +42,11 @@ class _StubClient:
 
             @staticmethod
             def json():
-                return {"embeddings": vectors} if batch else {"embedding": vectors[0]}
+                return (
+                    {"embeddings": vectors}
+                    if batch
+                    else {"embedding": vectors[0]}
+                )
 
         return _Resp()
 
@@ -57,7 +62,9 @@ def sent(monkeypatch):
     """Collecte le contenu des requêtes destinées à Ollama."""
     payloads: list[dict] = []
     monkeypatch.setattr(config, "EMBED_DIM", 2)
-    monkeypatch.setattr(embeddings.httpx, "AsyncClient", lambda **kw: _StubClient(payloads))
+    monkeypatch.setattr(
+        embeddings.httpx, "AsyncClient", lambda **kw: _StubClient(payloads)
+    )
     return payloads
 
 
@@ -102,9 +109,7 @@ async def test_query_uses_the_supported_embedding_endpoint(sent):
 
 
 async def test_prefixes_are_applied_when_configured(sent, monkeypatch):
-    """BGE-M3 fonctionne sans préfixe. Les modèles E5 exigent des préfixes distincts
-    pour les questions et les passages.
-    """
+    """Les modèles E5 distinguent les préfixes des questions et des passages."""
     monkeypatch.setattr(config, "EMBED_QUERY_PREFIX", "query: ")
     monkeypatch.setattr(config, "EMBED_PASSAGE_PREFIX", "passage: ")
     await embeddings.embed_passages(["texte"])
@@ -121,7 +126,7 @@ async def test_embed_query_returns_a_flat_vector(sent):
 async def test_passage_order_is_preserved_across_batches(sent, monkeypatch):
     """Les lots traités en parallèle doivent conserver l’ordre des passages.
 
-    Un changement d’ordre associerait les vecteurs aux mauvais textes à l’insertion.
+    Un changement d’ordre associerait les vecteurs aux mauvais textes.
     """
     monkeypatch.setattr(config, "EMBED_BATCH_SIZE", 2)
     longueurs = [1, 3, 2, 5, 4]
@@ -136,9 +141,20 @@ async def test_empty_input_skips_the_call(sent):
 
 
 @pytest.mark.parametrize(
-    "vector", [[1], [1, 0, 0], [0, 0], [None, 1], ["9", 1], [float("nan"), 1], [float("inf"), 1]]
+    "vector",
+    [
+        [1],
+        [1, 0, 0],
+        [0, 0],
+        [None, 1],
+        ["9", 1],
+        [float("nan"), 1],
+        [float("inf"), 1],
+    ],
 )
-async def test_invalid_vector_is_not_sent_to_postgres(sent, monkeypatch, vector):
+async def test_invalid_vector_is_not_sent_to_postgres(
+    sent, monkeypatch, vector
+):
     class Response:
         def raise_for_status(self):
             pass

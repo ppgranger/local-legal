@@ -1,14 +1,15 @@
-"""Contrats locaux de l’API Ollama. Transport HTTP et base de données simulés."""
+"""Teste l’API Ollama avec le transport et la base simulés."""
 
 import json
-from unittest.mock import AsyncMock, MagicMock
+from unittest import mock
+
+import httpx
+import pytest
 
 import assistant
 import config
 import doctor
 import embeddings
-import httpx
-import pytest
 import rag
 import runtime
 import verifier
@@ -20,7 +21,7 @@ APPROVAL = '{"verdict":"APPROVED","issues":[]}'
 
 @pytest.fixture
 def local(monkeypatch):
-    """Simule les seules frontières externes, en conservant la sérialisation des appels."""
+    """Simule les services externes en gardant la sérialisation réelle."""
     monkeypatch.setenv("HARDWARE_RAM_GB", "32")
     monkeypatch.setenv("HARDWARE_ACCELERATOR", "metal")
     monkeypatch.delenv("NUM_CTX", raising=False)
@@ -47,7 +48,11 @@ def local(monkeypatch):
             return httpx.Response(200, json={"embeddings": [[1, 0]]})
         assert request.url.path == "/api/chat"
         content, reason = replies.pop(0)
-        data = {"message": {"content": content}, "done": True, "done_reason": reason}
+        data = {
+            "message": {"content": content},
+            "done": True,
+            "done_reason": reason,
+        }
         return httpx.Response(200, json=data)
 
     def client(**kwargs):
@@ -61,7 +66,9 @@ def local(monkeypatch):
         config.apply_profile(previous)
 
 
-async def test_index_search_stream_audit_revision_and_second_audit(local, monkeypatch):
+async def test_index_search_stream_audit_revision_and_second_audit(
+    local, monkeypatch
+):
     _, sent, replies = local
     await runtime.refresh()
     assert config.CHAT_MODEL == DRAFT  # Repli sur le modèle déjà installé.
@@ -69,14 +76,16 @@ async def test_index_search_stream_audit_revision_and_second_audit(local, monkey
     # Simulation d’un choix manuel trop grand pour ce Mac.
     assert any(AUDIT in warning for warning in config.PROFILE["warnings"])
 
-    pool = MagicMock()
+    pool = mock.MagicMock()
     conn = pool.connection.return_value.__aenter__.return_value
-    conn.cursor = MagicMock()
+    conn.cursor = mock.MagicMock()
     cursor = conn.cursor.return_value.__aenter__.return_value
-    cursor.execute = AsyncMock()
-    cursor.executemany = AsyncMock()
-    conn.execute = AsyncMock()
-    conn.execute.return_value.fetchall.return_value = [("notice.txt", "a", doctor.SAMPLE, 1, 0.9)]
+    cursor.execute = mock.AsyncMock()
+    cursor.executemany = mock.AsyncMock()
+    conn.execute = mock.AsyncMock()
+    conn.execute.return_value.fetchall.return_value = [
+        ("notice.txt", "a", doctor.SAMPLE, 1, 0.9)
+    ]
     monkeypatch.setattr(rag, "pool", pool)
     monkeypatch.setattr(assistant.context, "read_context", lambda _: "")
     assert await rag.index_document(doctor.SAMPLE, "notice.txt", "a", [0]) == 1
@@ -86,7 +95,8 @@ async def test_index_search_stream_audit_revision_and_second_audit(local, monkey
         [
             ("Code ROUGE", "stop"),
             (
-                '{"verdict":"REVISE","issues":[{"severity":"major","problem":"code erroné"}]}',
+                '{"verdict":"REVISE","issues":[{"severity":"major",'
+                '"problem":"code erroné"}]}',
                 "stop",
             ),
             ("Code AZUR (notice.txt, p.1)", "stop"),
@@ -95,10 +105,23 @@ async def test_index_search_stream_audit_revision_and_second_audit(local, monkey
     )
     req = assistant.ChatRequest(message="Quel code ?", affaires=["a"])
     bases = [{"id": "a", "name": "Locaux", "path": "dossier"}]
-    events = [json.loads(e) async for e in assistant._generate(req, bases, [], "agent")]
+    events = [
+        json.loads(e)
+        async for e in assistant._generate(req, bases, [], "agent")
+    ]
     assert events[-1]["type"] == "done"
-    assert next(e for e in events if e["type"] == "verdict")["verdict"] == "APPROVED"
-    assert [p["model"] for p in sent] == ["bge-m3", "bge-m3", DRAFT, AUDIT, DRAFT, AUDIT]
+    assert (
+        next(e for e in events if e["type"] == "verdict")["verdict"]
+        == "APPROVED"
+    )
+    assert [p["model"] for p in sent] == [
+        "bge-m3",
+        "bge-m3",
+        DRAFT,
+        AUDIT,
+        DRAFT,
+        AUDIT,
+    ]
     passages, query, draft, first, revision, second = sent
     assert passages["input"] == [config.EMBED_PASSAGE_PREFIX + doctor.SAMPLE]
     assert query["input"] == [config.EMBED_QUERY_PREFIX + req.message]
@@ -127,10 +150,12 @@ async def test_incomplete_approval_never_certifies_an_answer(local):
     assert not audit["ok"] and audit["verdict"] != "APPROVED"
 
 
-async def test_missing_local_verifier_degrades_only_when_enabled(local, monkeypatch):
+async def test_missing_local_verifier_degrades_only_when_enabled(
+    local, monkeypatch
+):
     tags, sent, _ = local
     tags[1]["remote_host"] = "https://example.invalid"
-    monkeypatch.setattr(runtime.db, "ping", AsyncMock(return_value=True))
+    monkeypatch.setattr(runtime.db, "ping", mock.AsyncMock(return_value=True))
     info = await runtime.readiness()
     assert info["status"] == "degraded" and not info["verify_installed"]
     assert any("absent" in w and AUDIT in w for w in config.PROFILE["warnings"])
@@ -143,25 +168,31 @@ async def test_missing_local_verifier_degrades_only_when_enabled(local, monkeypa
     assert all(AUDIT not in w for w in config.PROFILE["warnings"])
 
 
-async def test_offline_start_search_fallback_and_recovery_without_restart(local, monkeypatch):
+async def test_offline_start_search_fallback_and_recovery_without_restart(
+    local, monkeypatch
+):
     _, sent, _ = local
-    lexical = AsyncMock(return_value=[])
+    lexical = mock.AsyncMock(return_value=[])
     monkeypatch.setattr(rag, "lexical_search", lexical)
     with monkeypatch.context() as offline:
-        offline.setattr(runtime, "models", AsyncMock(return_value=None))
+        offline.setattr(runtime, "models", mock.AsyncMock(return_value=None))
         assert await runtime.refresh() is None
         query = assistant.Query(message="Quel code ?", affaires=["a"])
         result = await assistant.retrieve(query, 5)
         assert result["mode"] == "lexical"
         lexical.assert_awaited_once()
         with pytest.raises(httpx.RequestError):
-            await anext(assistant._tokens([{"role": "user", "content": query.message}]))
+            await anext(
+                assistant._tokens([{"role": "user", "content": query.message}])
+            )
         assert not sent
     assert await embeddings.embed_query("Quel code ?") == [1, 0]
     assert (await runtime.chat_payload([]))["model"] == DRAFT
 
 
-async def test_remote_alias_after_successful_check_blocks_all_content(local, tmp_path):
+async def test_remote_alias_after_successful_check_blocks_all_content(
+    local, tmp_path
+):
     tags, sent, _ = local
     await runtime.refresh()
     tags[0]["remote_model"] = "remote"
@@ -169,16 +200,22 @@ async def test_remote_alias_after_successful_check_blocks_all_content(local, tmp
     with pytest.raises(httpx.RequestError):
         await embeddings.embed_passages([doctor.SAMPLE])
     with pytest.raises(httpx.RequestError):
-        await anext(assistant._tokens([{"role": "user", "content": doctor.SAMPLE}]))
+        await anext(
+            assistant._tokens([{"role": "user", "content": doctor.SAMPLE}])
+        )
     with pytest.raises(httpx.RequestError):
-        await assistant.context.generate_context("Locaux", str(tmp_path), doctor.SAMPLE)
+        await assistant.context.generate_context(
+            "Locaux", str(tmp_path), doctor.SAMPLE
+        )
     assert not sent
 
 
-async def test_doctor_checks_verification_model_with_real_payload(local, monkeypatch):
+async def test_doctor_checks_verification_model_with_real_payload(
+    local, monkeypatch
+):
     _, sent, replies = local
-    monkeypatch.setattr(doctor, "database", AsyncMock(return_value=True))
-    monkeypatch.setattr(doctor, "ocr", AsyncMock(return_value=True))
+    monkeypatch.setattr(doctor, "database", mock.AsyncMock(return_value=True))
+    monkeypatch.setattr(doctor, "ocr", mock.AsyncMock(return_value=True))
     replies.extend([("AZUR", "stop"), (APPROVAL, "stop")])
     assert await doctor.main() == 0
     assert [p["model"] for p in sent] == ["bge-m3", DRAFT, AUDIT]

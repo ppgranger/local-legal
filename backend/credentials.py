@@ -9,10 +9,11 @@ import functools
 import secrets
 
 import argon2
-import db
-import directory_store
 import email_validator
 from argon2 import exceptions
+
+import db
+import directory_store
 
 _hasher = argon2.PasswordHasher(type=argon2.Type.ID)
 _password_slots = asyncio.Semaphore(2)

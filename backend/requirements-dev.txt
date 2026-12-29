@@ -2,3 +2,6 @@
 pytest==9.2.0
 pytest-asyncio==1.5.0
 ruff==0.17.8
+mypy==2.5.0
+types-defusedxml==0.7.0.20261226
+types-openpyxl==3.1.5.20261229

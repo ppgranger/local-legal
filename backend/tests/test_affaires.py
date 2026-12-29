@@ -1,8 +1,11 @@
+"""Vérifie la persistance et la suppression des bases documentaires."""
+
 import uuid
+
+import pytest
 
 import affaires
 import db
-import pytest
 
 pytestmark = pytest.mark.usefixtures("db_ready")
 
@@ -44,11 +47,18 @@ async def test_delete():
 async def test_index_state_roundtrip():
     aid = _name()
     try:
-        await affaires.save_index_state(aid, {"note.txt": 123.0, "acte.pdf": 456.0})
-        assert await affaires.load_index_state(aid) == {"note.txt": 123.0, "acte.pdf": 456.0}
+        await affaires.save_index_state(
+            aid, {"note.txt": 123.0, "acte.pdf": 456.0}
+        )
+        assert await affaires.load_index_state(aid) == {
+            "note.txt": 123.0,
+            "acte.pdf": 456.0,
+        }
         # save remplace intégralement l'état précédent
         await affaires.save_index_state(aid, {"note.txt": 999.0})
         assert await affaires.load_index_state(aid) == {"note.txt": 999.0}
     finally:
         async with db.pool.connection() as conn:
-            await conn.execute("DELETE FROM index_state WHERE affaire = %s", (aid,))
+            await conn.execute(
+                "DELETE FROM index_state WHERE affaire = %s", (aid,)
+            )

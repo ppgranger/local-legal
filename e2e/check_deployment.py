@@ -1,35 +1,49 @@
-"""Recette d’une installation Compose neuve et temporaire avec la bibliothèque standard Python."""
+"""Recette d’une installation Compose neuve et temporaire."""
+
+from __future__ import annotations
 
 import argparse
 import http.client
 import json
 import os
+import pathlib
 import ssl
+import sys
 import time
-from pathlib import Path
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+
+from deploy import environment
+from e2e import acceptance_client
 
 
-def check_tls():
+def check_tls() -> None:
     """Vérifie la connexion par adresse IP sans SNI.
 
-    Le certificat doit provenir de l’autorité attendue et mentionner l’adresse IP
+    Le certificat doit provenir de l’autorité attendue et mentionner l’IP
     dans son extension SAN.
     """
     context = ssl.create_default_context(cafile="local-legal-ca.crt")
-    client = http.client.HTTPSConnection("127.0.0.1", 8443, timeout=10, context=context)
+    client = http.client.HTTPSConnection(
+        "127.0.0.1", 8443, timeout=10, context=context
+    )
     try:
         client.request("GET", "/health")
         response = client.getresponse()
         assert response.status == 200 and json.load(response)["status"] == "ok"
         client.request("GET", "/health/ready")
         response = client.getresponse()
-        # Ce test démarre uniquement la base de données, le serveur et la passerelle.
+        # Ce test démarre uniquement la base de données, le serveur et la
+        # passerelle.
         assert response.status == 503 and json.load(response)["database"]
         client.request(
             "POST",
             "/session",
             json.dumps({"token": os.environ["LOCAL_LEGAL_ADMIN_TOKEN"]}),
-            {"Content-Type": "application/json", "Origin": "https://127.0.0.1:8443"},
+            {
+                "Content-Type": "application/json",
+                "Origin": "https://127.0.0.1:8443",
+            },
         )
         response = client.getresponse()
         assert response.status == 200 and json.load(response)["role"] == "admin"
@@ -39,62 +53,57 @@ def check_tls():
         client.close()
 
 
-def check_inference():
-    # L’installateur écrit les valeurs sous forme de chaînes JSON.
-    # Ne jamais afficher les clés ni les en-têtes des requêtes.
-    config = dict(
-        (key, json.loads(value))
-        for line in Path(".env").read_text(encoding="utf-8").splitlines()
-        if line.startswith(("LOCAL_LEGAL_ADMIN_TOKEN=", "LOCAL_LEGAL_USER_TOKEN=", "APP_PORT="))
-        for key, value in [line.split("=", 1)]
-    )
-
-    def request(method, path, body=None, admin=False, expected=200):
-        client = http.client.HTTPConnection("127.0.0.1", int(config["APP_PORT"]), timeout=600)
-        key = config["LOCAL_LEGAL_ADMIN_TOKEN" if admin else "LOCAL_LEGAL_USER_TOKEN"]
-        headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
-        try:
-            client.request(method, path, json.dumps(body) if body else None, headers)
-            response = client.getresponse()
-            assert response.status == expected, f"{method} {path} — HTTP {response.status}"
-            if path == "/chat":
-                return [json.loads(line) for line in response if line.strip()]
-            return json.load(response)
-        finally:
-            client.close()
-
-    assert request("GET", "/affaires")["affaires"] == [], "Le test requiert une instance neuve."
-    # L’intégration continue crée ce dossier dans une copie temporaire du dépôt.
-    entry = {"name": "Accueil", "path": "accueil"}
-    request("POST", "/affaires", entry, expected=403)
-    base = request("POST", "/affaires", entry, admin=True, expected=201)["id"]
+def _index(client: acceptance_client.Client) -> str:
+    """Vérifie les autorisations puis attend l’indexation de l’exemple."""
+    assert not client.request("GET", "/affaires", expected=(200,))[
+        "affaires"
+    ], "Le test requiert une instance neuve."
+    entry: dict[str, object] = {"name": "Accueil", "path": "accueil"}
+    client.request("POST", "/affaires", entry, expected=(403,))
+    base = client.request(
+        "POST",
+        "/affaires",
+        entry,
+        admin=True,
+        expected=(201,),
+    )["id"]
     for _ in range(120):
-        docs = request("GET", f"/affaires/{base}/documents")["documents"]
+        docs = client.request(
+            "GET",
+            f"/affaires/{base}/documents",
+            expected=(200,),
+        )["documents"]
         if len(docs) == 1 and docs[0]["indexed"]:
-            break
+            return base
         time.sleep(2)
-    else:
-        raise RuntimeError("Le document de recette n’a pas été indexé.")
-    query = {
+    raise RuntimeError("Le document de recette n’a pas été indexé.")
+
+
+def check_inference() -> None:
+    """Contrôle le classement hybride et la réponse du moteur local."""
+    config = environment.read_config(pathlib.Path(".env"))
+    client = acceptance_client.Client.from_config(config)
+    base = _index(client)
+    query: dict[str, object] = {
         "affaires": [base],
-        "message": "Quel est le nom de la salle d’accueil ? Citez le nom du fichier.",
+        "message": (
+            "Quel est le nom de la salle d’accueil ? Citez le nom du fichier."
+        ),
     }
-    result = request("POST", "/search", query)
-    assert result["mode"] == "hybrid" and result["sources"][0]["source"] == "consigne.txt"
+    result = client.request("POST", "/search", query, expected=(200,))
+    assert result["mode"] == "hybrid"
+    assert result["sources"][0]["source"] == "consigne.txt"
     assert "CYPRÈS" in result["sources"][0]["excerpt"]
-    events = request("POST", "/chat", query)
-    assert events[-1]["type"] == "done" and not any(e["type"] == "error" for e in events)
-    sources = next(e["sources"] for e in events if e["type"] == "sources")
-    assert sources[0]["source"] == "consigne.txt" and sources[0]["affaire"] == base
-    assert any(e["type"] == "verdict" for e in events)
-    answer = ""
-    for event in events:
-        if event["type"] == "token":
-            answer += event["text"]
-        elif event["type"] == "revised":
-            answer = event["text"]
-    assert "cyprès" in answer.casefold() and "consigne" in answer.casefold(), answer
-    print("Indexation, permissions, recherche hybride et réponse Mistral sourcée validées.")
+    answer = acceptance_client.Answer.from_events(client.chat(query))
+    assert answer.complete and answer.verdict is not None
+    assert answer.sources[0]["source"] == "consigne.txt"
+    assert answer.sources[0]["affaire"] == base
+    text = answer.text.casefold()
+    assert "cyprès" in text and "consigne" in text, answer.text
+    print(
+        "Indexation, permissions, recherche hybride et "
+        "réponse Mistral sourcée validées."
+    )
 
 
 if __name__ == "__main__":
