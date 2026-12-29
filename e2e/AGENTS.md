@@ -4,7 +4,9 @@
 
 ## Choisir le scénario
 
-Depuis la racine, lancez `node --test e2e/render.test.cjs` pour le [rendu des références](render.test.cjs). Ce test fonctionne sans serveur.
+Depuis la racine, lancez `node --test e2e/*.test.cjs` pour le [rendu des références](render.test.cjs) et la [lecture des flux de réponse](stream.test.cjs). Ces tests fonctionnent sans serveur.
+
+La recette HTTPS de [check_deployment.py](check_deployment.py) compare la page d’accueil et les ressources servies avant connexion aux fichiers du dépôt. Une sonde de santé réussie ne garantit pas que le compte du conteneur peut lire l’interface.
 
 Pour les [parcours Chromium](test_ui.py), préparez PostgreSQL avec pgvector, des dossiers temporaires et des clés éphémères. Suivez la [procédure ordinateur et mobile](../docs/developpement.md#interface-sur-ordinateur-et-mobile). Quand le serveur de test répond sur `E2E_URL`, lancez la suite complète ou ciblez le parcours de l’annuaire.
 

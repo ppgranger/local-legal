@@ -12,6 +12,8 @@ RUN pip install --no-cache-dir -r requirements.txt && pip check
 # ses sources et les ressources publiques doivent rester lisibles dans l’image.
 COPY --chmod=0644 *.py ./
 COPY --chmod=0644 frontend/*.html frontend/*.css frontend/*.svg frontend/*.js ./frontend/
+# COPY applique également son mode au répertoire de destination.
+RUN chmod 0755 /app/frontend
 USER 1000:1000
 EXPOSE 8000
 # Un seul processus partage les observateurs et les sessions entre les requêtes.

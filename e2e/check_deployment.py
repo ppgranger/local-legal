@@ -17,6 +17,23 @@ from deploy import environment
 from e2e import acceptance_client
 
 
+def check_frontend(client: http.client.HTTPConnection) -> None:
+    """Vérifie la page et ses ressources avant toute connexion."""
+    root = pathlib.Path(__file__).resolve().parents[1]
+    frontend = root / "backend" / "frontend"
+    client.request("GET", "/")
+    response = client.getresponse()
+    assert response.status == 200, ("Accueil", response.status)
+    assert response.read() == (frontend / "index.html").read_bytes()
+    for asset in sorted(frontend.iterdir()):
+        if asset.suffix not in {".js", ".css", ".svg", ".html"}:
+            continue
+        client.request("GET", "/" + asset.name)
+        response = client.getresponse()
+        assert response.status == 200, (asset.name, response.status)
+        assert response.read() == asset.read_bytes(), asset.name
+
+
 def check_tls() -> None:
     """Vérifie la connexion par adresse IP sans SNI.
 
@@ -28,6 +45,7 @@ def check_tls() -> None:
         "127.0.0.1", 8443, timeout=10, context=context
     )
     try:
+        check_frontend(client)
         client.request("GET", "/health")
         response = client.getresponse()
         assert response.status == 200 and json.load(response)["status"] == "ok"
