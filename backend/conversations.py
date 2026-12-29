@@ -71,9 +71,18 @@ async def create_conversation(
     *,
     owner: str = "legacy",
     grounding: list[str] | None = None,
-) -> dict:
+    user_id: str | None = None,
+) -> dict | None:
     cid = uuid.uuid4().hex[:12]
     async with pool.connection() as conn:
+        if user_id:
+            # Sérialiser cette création avec la purge lors de la suppression du compte.
+            locked = await conn.execute(
+                "SELECT 1 FROM directory_users WHERE id = %s AND active FOR KEY SHARE",
+                (user_id,),
+            )
+            if not await locked.fetchone():
+                return None
         cur = await conn.execute(
             "INSERT INTO conversations (id, title, grounding, owner, scope_verified) "
             f"VALUES (%s, %s, %s, %s, TRUE) RETURNING {_FIELDS}",

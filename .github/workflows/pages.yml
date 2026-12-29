@@ -1,0 +1,53 @@
+name: Démonstration GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "demo/**"
+      - "backend/frontend/**"
+      - ".github/workflows/pages.yml"
+      - "pyproject.toml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: demo-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15"
+      - name: Construire et vérifier les parcours hors ligne
+        run: |
+          python -m pip install pytest==9.2.0 pytest-asyncio==1.5.0 --group browser
+          python -m playwright install --with-deps chromium --only-shell
+          python demo/build.py
+          python -m pytest -q demo/test_pages.py
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: demo/dist
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publier la démonstration
+        id: deployment
+        uses: actions/deploy-pages@v5

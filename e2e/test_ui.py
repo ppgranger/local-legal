@@ -21,6 +21,7 @@ def browser():
 
 def sign_in(page: Page, token: str, role: str):
     expect(page.locator("#sign-in [data-org]")).to_have_text(os.environ["ORGANIZATION_NAME"])
+    page.locator("#with-key").click()
     page.locator("#key").fill(token)
     page.get_by_role("button", name="Se connecter").click()
     expect(page.locator("#input")).to_be_visible()
@@ -272,3 +273,96 @@ def test_document_library(browser: Browser, mobile: bool):
         assert not errors
     finally:
         context.close()
+
+
+@pytest.mark.parametrize("mobile", [False, True], ids=["desktop", "mobile"])
+def test_account_and_group(browser: Browser, mobile: bool):
+    """Deux sessions réelles, droits hérités, première connexion et bibliothèque privée."""
+    viewport = {"width": 390, "height": 844} if mobile else {"width": 1280, "height": 840}
+    url = os.environ["E2E_URL"]
+    admin, agent = (browser.new_page(viewport=viewport) for _ in range(2))
+    suffix = uuid4().hex[:8]
+    group, name = "Accueil " + suffix, "Alice " + suffix
+    email = f"alice-{suffix}@example.test"
+    password = uuid4().hex
+    errors = []
+
+    def remove(label):
+        row = admin.locator("#dir-list tr").filter(has_text=label)
+        row.locator("[data-edit]").click()
+        admin.locator("[data-operation=delete]").click()
+        admin.locator("#directory-confirm [type=submit]").click()
+        expect(row).to_have_count(0)
+
+    def connect(secret):
+        agent.locator("#email").fill(email)
+        agent.locator("#password").fill(secret)
+        agent.locator("#sign-in [type=submit]").click()
+
+    try:
+        for page in [admin, agent]:
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.set_default_timeout(10000)
+            page.goto(url)
+        sign_in(admin, os.environ["LOCAL_LEGAL_ADMIN_TOKEN"], "Administrateur")
+        navigate(admin, "#administration", mobile)
+        admin.locator("[data-section=groups]").click()
+        admin.locator("#admin-create").click()
+        admin.locator("#dir-name").fill(group)
+        admin.locator("#directory-form [name=all_bases]").check()
+        admin.locator("#directory-form [type=submit]").click()
+        expect(admin.locator("#dir-list")).to_contain_text(group)
+
+        admin.locator("[data-section=users]").click()
+        admin.locator("#admin-create").click()
+        admin.locator("#dir-name").fill(name)
+        admin.locator("#dir-email").fill(email)
+        admin.locator("#dir-generate").click()
+        temporary = admin.locator("#dir-password").input_value()
+        admin.locator("#directory-form label").filter(has_text=group).locator("input").check()
+        expect(admin.locator(".dir-preview")).to_contain_text("Toutes les bases")
+        admin.locator("#directory-form [type=submit]").click()
+        row = admin.locator("#dir-list tr").filter(has_text=email)
+        expect(row).to_contain_text(group)
+        assert admin.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+        connect(temporary)
+        expect(agent.locator("#app")).to_be_hidden()
+        agent.locator("#old-password").fill(temporary)
+        agent.locator("#new-password").fill(password)
+        agent.locator("#confirm-password").fill(password)
+        agent.locator("#change-password [type=submit]").click()
+        connect(password)
+        expect(agent.locator("#my-name")).to_have_text(name)
+        expect(agent.locator("#administration")).to_be_hidden()
+        navigate(agent, "#my-documents", mobile)
+        filename = f"Note-{suffix}.txt"
+        with agent.expect_file_chooser() as picker:
+            agent.locator("#personal-import").click()
+        picker.value.set_files(
+            {"name": filename, "mimeType": "text/plain", "buffer": b"Note de service interne."}
+        )
+        expect(agent.locator("#personal-list")).to_contain_text(filename)
+        agent.locator("[data-personal=ask]").first.click()
+        expect(agent.locator("#attachment-name")).to_have_text(filename)
+        expect(agent.locator("#scope-name")).to_have_text("Choisir les bases")
+        navigate(agent, "#my-documents", mobile)
+        agent.locator("[data-personal=delete]").click()
+        agent.locator("#personal-delete").click()
+        expect(agent.locator("#personal-list")).not_to_contain_text(filename)
+
+        row.locator("[data-edit]").click()
+        admin.locator("#directory-form [name=active]").uncheck()
+        admin.locator("#directory-form [type=submit]").click()
+        expect(row).to_contain_text("Désactivé")
+        agent.reload()
+        expect(agent.locator("#sign-in")).to_be_visible()
+        remove(email)
+        admin.locator("[data-section=groups]").click()
+        remove(group)
+        admin.locator("[data-section=audit]").click()
+        expect(admin.locator("#dir-list")).to_contain_text(email)
+        assert not errors
+    finally:
+        agent.context.close()
+        admin.context.close()

@@ -4,11 +4,11 @@
 
 Les agents accèdent à Public AI depuis leur navigateur. Le serveur héberge l’interface, les documents et les modèles. Les exemples utilisent le dossier `urbanisme` d’une mairie. Adaptez les chemins, le nom de l’organisme et l’adresse réseau à votre service.
 
-[Première installation](#1-préparer-la-machine) · [Mise à jour](#mettre-à-jour-une-installation) · [Comptes](#clés-nominatives) · [Partage HTTPS](#3-partager-en-https) · [Reprise après interruption](#reprendre-une-installation-interrompue) · [Sauvegarde et migration](#5-sauvegarder-et-migrer)
+[Première installation](#1-préparer-la-machine) · [Mise à jour](#mettre-à-jour-une-installation) · [Comptes](#comptes-et-groupes) · [Partage HTTPS](#3-partager-en-https) · [Reprise après interruption](#reprendre-une-installation-interrompue) · [Sauvegarde et migration](#5-sauvegarder-et-migrer)
 
 ## 1. Préparer la machine
 
-Utilisez un compte dédié qui peut lire et écrire dans le projet et dans le dossier documentaire. Réservez le répertoire aux documents du service. Les clés générales permettent de consulter toutes les bases. Pour limiter chaque agent à son périmètre, utilisez les clés nominatives restreintes ci-dessous. Si les administrateurs des services doivent eux-mêmes être séparés, déployez des instances indépendantes avec des répertoires, noms de projet Compose, ports et secrets distincts.
+Utilisez un compte dédié qui peut lire et écrire dans le projet et dans le dossier documentaire. Réservez le répertoire aux documents du service. Les clés générales permettent de consulter toutes les bases. Pour limiter chaque agent à son périmètre, créez un [compte nominatif et attribuez les groupes](administration.md#organiser-les-services) de son service. Réservez les clés nominatives aux intégrations techniques. Si les administrateurs des services doivent eux-mêmes être séparés, déployez des instances indépendantes avec des répertoires, noms de projet Compose, ports et secrets distincts.
 
 Prévoyez au moins 8 Gio de RAM, un SSD et la place pour les images, les deux modèles, les originaux, l’index et les sauvegardes. Une petite machine CPU peut être lente. La première installation et les mises à jour nécessitent un accès aux dépôts logiciels, aux registres de conteneurs et à celui d’Ollama. Les commandes suivantes partent de la racine du projet.
 
@@ -87,7 +87,7 @@ Le pilote répond alors sur [http://127.0.0.1:8001](http://127.0.0.1:8001). Le n
 
 ### Ajouter une base en tant qu’administrateur
 
-1. Dans Chrome sur le serveur, ouvrez [Public AI](http://127.0.0.1:8000) en adaptant le port si nécessaire. Saisissez la valeur de `LOCAL_LEGAL_ADMIN_TOKEN` du fichier privé `.env`, sans les guillemets. Vérifiez le rôle **Administrateur**.
+1. Sur le serveur, ouvrez [Public AI](http://127.0.0.1:8000) en adaptant le port si nécessaire. Connectez-vous avec votre compte administrateur. Pour créer le premier compte, choisissez **Clé d’accès** et suivez le [guide des administrateurs](administration.md#créer-le-premier-compte-administrateur).
 2. Ouvrez **Bases documentaires**, cliquez sur **Nouvelle base** et donnez un nom explicite à la base, par exemple « Urbanisme ».
 3. Pour importer des pièces depuis le navigateur, gardez **Fichiers**, le choix par défaut. Pour surveiller un dossier existant, choisissez **Dossier serveur** et renseignez son chemin. Avec `/srv/mairie/documents` monté sous `/documents`, saisissez `urbanisme` pour associer `/srv/mairie/documents/urbanisme`. Utilisez des sous-dossiers distincts sans recouvrement. Le choix **Site internet** apparaît si les imports de sites sont activés.
 4. Cliquez sur **Créer la base**. Avec **Fichiers**, sélectionnez les pièces dans la fenêtre qui s’ouvre puis cliquez sur **Importer**. Avec **Dossier serveur**, l’indexation démarre en arrière-plan.
@@ -128,7 +128,7 @@ Avec `WEB_SITES_ENABLED=false`, la copie existante reste interrogeable sans acc�
 
 ### Vérifier le rôle lecteur dans Chrome
 
-Ouvrez une fenêtre de navigation privée pour conserver la session administrateur dans la fenêtre principale. Connectez-vous avec une clé nominative autorisée sur la nouvelle base ou, pour une recette locale, avec `LOCAL_LEGAL_USER_TOKEN`, qui permet de consulter toutes les bases. Vérifiez que le rôle **Lecteur** est affiché et que les commandes de création de bases et d’import dans les bases sont absentes. Le bouton **Joindre** reste disponible dans la conversation.
+Ouvrez une fenêtre de navigation privée pour conserver la session administrateur dans la fenêtre principale. Connectez-vous avec le compte e-mail d’un lecteur de test autorisé sur la nouvelle base. Vérifiez que le rôle **Lecteur** est affiché et que les commandes de création de bases et d’import dans les bases sont absentes. Le bouton **Joindre** et l’espace **Mes documents** restent disponibles.
 
 Dans **Bases documentaires**, vérifiez les bases visibles, puis cliquez sur **Interroger**. Posez une question dont vous connaissez la réponse et ouvrez le document cité. Dans **État du serveur**, la mention « Disponible » confirme la présence du modèle concerné. Seule une question permet de vérifier la génération sur votre fonds. Sur Mac, vous pouvez suivre la [recette avec trois documents fictifs](../README.fr.md#recette-sur-mac).
 
@@ -159,9 +159,17 @@ En accès direct comme sur une copie locale, le serveur ajoute un bouton si les 
 
 Les synchronisations de sites peuvent contacter Internet même si aucun agent n’utilise **Web**. Dans `.env`, `WEB_SEARCH_ENABLED=false` bloque les recherches ponctuelles et laisse les synchronisations actives. `WEB_SITES_ENABLED=false` bloque les consultations directes, les imports et les synchronisations de sites. Pour limiter les recherches aux bases locales et aux pièces jointes, réglez les deux options sur `false` et relancez `install`. Ces réglages s’appliquent à l’interface et à l’API. Ils ne bloquent ni l’ouverture des liens par le navigateur ni les téléchargements de l’installateur.
 
+### Comptes et groupes
+
+L’annuaire est installé automatiquement au démarrage du serveur. Aucun compte de démonstration ni mot de passe par défaut n’est créé. Utilisez **Clé d’accès** avec `LOCAL_LEGAL_ADMIN_TOKEN`, puis [créez un compte avec le rôle administrateur](administration.md#créer-le-premier-compte-administrateur). Pour chaque service, définissez les bases autorisées dans **Administration → Groupes** et ajoutez les comptes des agents.
+
+Les nouveaux lecteurs n’ont accès à aucune base par défaut. L’attribution de toutes les bases couvre les bases futures. Les droits d’un compte sont recalculés à chaque requête. [Testez-les avec deux profils](administration.md#vérification-avec-deux-profils) avant la mise en service.
+
+Les comptes e-mail et les clés sont indépendants. Les anciennes clés conservent leurs droits et historiques. Après migration des usages de la clé générale de lecture, réglez `ALLOW_SHARED_READER=false` dans `.env` puis relancez `install`. Cette option bloque `LOCAL_LEGAL_USER_TOKEN` dans le navigateur et dans l’API. Elle laisse les clés nominatives et la clé d’administration actives. Les scripts utilisant encore la clé générale de lecture devront utiliser une clé nominative ou une instance d’essai distincte.
+
 ### Clés nominatives
 
-Pour le déploiement, préférez une clé par agent. Utilisez un identifiant de 1 à 64 caractères composé de minuscules latines, de chiffres, de points, de tirets ou de traits de soulignement. La création et la rotation affichent la clé une seule fois. Remettez-la par un canal sécurisé. Le fichier `data/accounts.json` conserve les empreintes des clés nominatives et les droits. Les exemples ci-dessous sont des opérations distinctes sur un serveur démarré.
+Pour une intégration technique, créez une clé nominative dédiée. Utilisez un identifiant de 1 à 64 caractères composé de minuscules latines, de chiffres, de points, de tirets ou de traits de soulignement. La création et la rotation affichent la clé une seule fois. Remettez-la par un canal sécurisé. Le fichier `data/accounts.json` conserve les empreintes des clés nominatives et les droits. Les exemples ci-dessous sont des opérations distinctes sur un serveur démarré.
 
 ```bash
 docker compose exec backend python accounts.py add alice --base 7ca3b510d298 --base f2a47d9e3b10
@@ -292,7 +300,9 @@ docker compose start backend
 
 Sous Windows PowerShell, pour éviter de convertir un flux binaire en texte, utilisez `docker compose exec -T postgres pg_dump -U local_legal -d local_legal -Fc -f /tmp/local-legal.dump`, puis `docker compose cp postgres:/tmp/local-legal.dump D:\Sauvegardes\local-legal.dump`. Supprimez la copie temporaire après contrôle.
 
-L’export complet de PostgreSQL inclut le catalogue, l’index, les copies de sites, les messages, les extraits et le texte des pièces jointes. Une copie des seuls dossiers de documents ne permet pas de récupérer ces échanges. Restaurez avec `pg_restore` dans une base de test vide équipée de pgvector. Rétablissez aussi les documents et le fichier `data/accounts.json`. Les identifiants internes de ce fichier permettent de retrouver les historiques nominatifs. Recréer les mêmes noms de comptes attribuerait de nouveaux identifiants. Vérifiez l’index, puis rouvrez une conversation avec son compte nominatif et posez une nouvelle question sur une pièce déjà envoyée.
+L’export complet de PostgreSQL inclut les comptes e-mail, les empreintes des mots de passe, les groupes, les droits, le journal, les originaux personnels et leur texte. Il contient aussi le catalogue, l’index, les copies de sites, les messages, les extraits et les pièces jointes des fils. Une copie des seuls dossiers partagés laisse donc de côté une partie importante des données.
+
+Restaurez avec `pg_restore` dans une base de test vide équipée de pgvector. Rétablissez aussi les documents partagés et le fichier `data/accounts.json` des clés nominatives. Recréer les comptes à l’identique leur donnerait de nouveaux identifiants. Vérifiez les accès d’un lecteur, rouvrez une conversation avec son compte et téléchargez un original depuis **Mes documents**.
 
 ### Migrer une installation antérieure
 

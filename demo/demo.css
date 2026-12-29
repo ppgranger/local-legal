@@ -1,0 +1,54 @@
+/* Le bandeau reste hors de l’espace applicatif, même en mode mobile. */
+:root { --demo-height: 56px }
+.demo-bar, .demo-controls, .demo-brand, .demo-bar button {
+  display: flex; align-items: center; gap: 12px;
+}
+.demo-bar {
+  height: var(--demo-height); justify-content: space-between;
+  background: #122055; color: #fff; padding: 0 24px;
+}
+.demo-brand span {
+  padding: 3px 8px; border-radius: 6px; background: #c8f3e7;
+  color: #15483f; letter-spacing: .07em; font-weight: 700; font-size: .73rem;
+}
+.demo-brand small { font-size: .88rem; color: #d7ddfe }
+.demo-bar button, .demo-bar select {
+  padding: 7px 10px; font-size: .92rem; color: white; gap: 7px;
+  min-height: 36px; border-radius: 8px; font-weight: 540;
+}
+.demo-bar select {
+  width: auto; border: 1px solid #7283bd; background: #263876; color-scheme: dark;
+  cursor: pointer;
+}
+.demo-bar button:hover { background: #304181 }
+.demo-bar :focus-visible { outline-color: #b6d2ff }
+.demo-bar .icon { width: 17px; height: 17px }
+#app, #loading { height: calc(100dvh - var(--demo-height)) }
+#login, #profile + #sign-out, #service, #create-base [data-mode=folder] { display: none }
+#model { color: var(--blue); background: var(--light) }
+#model .dot { display: none }
+#suggestions button { font-size: .93rem }
+#question:has(#attachment-preview:not([hidden])) ~ #suggestions { display: none }
+#demo-choices { display: grid; gap: 10px; margin: 20px 0 }
+#demo-choices button {
+  display: flex; gap: 14px; align-items: center; border: 1px solid var(--line);
+  padding: 13px; border-radius: 12px; color: var(--blue); font-weight: 620;
+}
+#demo-choices button:hover { background: var(--light); border-color: #96a4d5 }
+#demo-choices small { display: block; color: var(--secondary); font-weight: 400; margin-top: 3px }
+.demo-notice { font-size: .91rem; color: var(--secondary); line-height: 1.55 }
+#demo-sample { max-width: min(415px,95vw) }
+#demo-sample .btn { margin-top: 10px; width: 100% }
+@media (max-width: 800px) {
+  .demo-bar { padding-inline: 12px; gap: 5px }
+  .demo-brand strong, .demo-brand small { display: none }
+  .demo-controls { gap: 4px; min-width: 0 }
+  .demo-bar button, .demo-bar select { font-size: .87rem; padding-inline: 7px }
+  .demo-bar select { max-width: 42vw }
+  #demo-guide .icon { display: none }
+}
+@media (max-width: 385px) {
+  .demo-bar { padding-inline: 6px }
+  .demo-controls { gap: 0 }
+  .demo-bar select { max-width: 37vw }
+}

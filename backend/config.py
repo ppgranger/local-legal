@@ -71,4 +71,5 @@ WATCH_POLL_INTERVAL = max(1.0, float(os.getenv("WATCH_POLL_INTERVAL", "15")))
 ORGANIZATION_NAME = os.getenv("ORGANIZATION_NAME") or "Service documentaire"
 ADMIN_TOKEN = os.getenv("LOCAL_LEGAL_ADMIN_TOKEN", "")
 USER_TOKEN = os.getenv("LOCAL_LEGAL_USER_TOKEN", "")
+ALLOW_SHARED_READER = os.getenv("ALLOW_SHARED_READER", "true").lower() in {"1", "true", "yes"}
 COOKIE_SECURE = os.getenv("COOKIE_SECURE", "").lower() in ("1", "true", "yes")

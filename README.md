@@ -4,13 +4,15 @@
 
 Public AI permet aux agents de retrouver un passage, de comparer des procédures et de préparer une réponse en citant les documents du service. L’application fonctionne dans un navigateur. Les documents, l’index, les conversations et les modèles sont hébergés sur le serveur de l’organisme.
 
-[Guide d’utilisation](README.fr.md) · [Installation](docs/installation.md) · [Mise à jour](docs/installation.md#mettre-à-jour-une-installation) · [Modèles et temps de réponse](docs/modeles.md) · [API HTTP](docs/api.md) · [Développement et tests](docs/developpement.md)
+**[Essayer la démo interactive](https://ppgranger.github.io/local-legal/)** · [Guide d’utilisation](README.fr.md) · [Comptes et groupes](docs/administration.md) · [Installation](docs/installation.md) · [Mise à jour](docs/installation.md#mettre-à-jour-une-installation) · [Modèles](docs/modeles.md) · [API](docs/api.md) · [Développement](docs/developpement.md) · [Thésaurus des métiers](AGENTS.md)
+
+La [démo](demo/README.md) fonctionne dans le navigateur, sans installation ni modèle. Choisissez **Scénarios** pour essayer les documents privés, passer du profil d’un agent à celui d’une administratrice et observer les effets d’un changement de groupe. Les réponses sont préparées et les essais s’effacent au rechargement.
 
 [![Public AI indique quand rendre les clés et affiche le passage de la page 2 du PDF qui précise le délai.](docs/screenshots/sources.png)](docs/screenshots/sources.png)
 
 *Quand faut-il rendre les clés ? L’agent peut vérifier le délai dans l’extrait affiché ou ouvrir la [page 2 du PDF](examples/recette-salles/cles.pdf#page=2). Les captures « Paris · Démonstration » utilisent des documents fictifs.*
 
-**Le serveur est déjà installé dans votre service ?** Ouvrez l’adresse fournie par votre service informatique, puis [connectez-vous avec votre clé](README.fr.md#se-connecter). Vous pouvez [analyser un fichier dans une conversation](README.fr.md#joindre-un-document-à-une-conversation) ou [interroger les bases de votre service](README.fr.md#interroger-une-base) depuis votre navigateur.
+**Le serveur est déjà installé dans votre service ?** [Connectez-vous](README.fr.md#se-connecter) avec votre e-mail et votre mot de passe à l’adresse fournie par votre service informatique. Retrouvez vos conversations et vos [documents personnels](README.fr.md#mes-documents) sur vos appareils, ou [interrogez les bases de votre service](README.fr.md#interroger-une-base).
 
 ## Essayer Public AI
 
@@ -28,7 +30,7 @@ L’option `--with-prerequisites` aide à installer les prérequis sur les [syst
 
 ### Poser une première question
 
-Sur le serveur, ouvrez [Public AI](http://127.0.0.1:8000). Pour la première connexion, utilisez la valeur de `LOCAL_LEGAL_USER_TOKEN` (lecteur) ou de `LOCAL_LEGAL_ADMIN_TOKEN` (administrateur) dans le fichier privé `.env`, sans les guillemets.
+Sur le serveur, ouvrez [Public AI](http://127.0.0.1:8000). Pour la première connexion, choisissez **Clé d’accès** et utilisez `LOCAL_LEGAL_ADMIN_TOKEN` du fichier privé `.env`, sans les guillemets. Ouvrez ensuite **Administration → Nouvel utilisateur** pour [créer le premier compte administrateur](docs/administration.md#créer-le-premier-compte-administrateur).
 
 Cliquez sur **Nouvelle conversation** → **Joindre** et choisissez [reservation_salles.md](examples/reservation_salles.md). Pour limiter la réponse à cette [pièce jointe](README.fr.md#joindre-un-document-à-une-conversation), vérifiez qu’aucune base n’est cochée et laissez **Web** désactivé.
 
@@ -42,7 +44,7 @@ Dans ce règlement fictif, la salle des Tilleuls accueille 80 personnes assises 
 
 ### Partager le document avec un service
 
-Avec une clé d’administration, ajoutez le fichier à une base documentaire pour que les agents autorisés puissent le consulter.
+Avec le rôle administrateur, ajoutez le fichier à une base documentaire pour que les agents autorisés puissent le consulter.
 
 1. Ouvrez **Bases documentaires** → **Nouvelle base**. Nommez-la « Démonstration », gardez **Fichiers** sélectionné et cliquez sur **Créer la base**.
 2. Dans la fenêtre d’import, choisissez le même fichier puis cliquez sur **Importer**. Dans **Documents**, vérifiez que le fichier est indiqué comme **Indexé**.
@@ -75,9 +77,13 @@ Le contrôle automatique ne garantit ni l’exactitude ni l’exhaustivité de l
 
 ## Administrer une installation
 
+Dans **Administration**, créez des comptes, gérez les groupes de chaque service et vérifiez l’origine des droits dans **Accès par base**. Le [guide illustré](docs/administration.md) couvre les changements de service, les mots de passe oubliés, les départs et le journal.
+
+[![Annuaire fictif de Paris avec utilisateurs, groupes, accès par base et journal.](docs/screenshots/utilisateurs.png)](docs/screenshots/utilisateurs.png)
+
 - Pour **mettre le serveur à jour**, [sauvegardez l’installation](docs/installation.md#5-sauvegarder-et-migrer), récupérez les fichiers du projet, puis suivez [les commandes de votre système](docs/installation.md#mettre-à-jour-une-installation). Le lanceur utilise le code présent sur disque. Après la reconstruction, lancez `status` puis `doctor` et reconnectez-vous.
 - Pour **appliquer seulement les changements locaux**, utilisez `install` ou, sur Mac, [actualiser-mac.command](actualiser-mac.command). La commande `update` actualise également les images Docker et les modèles configurés. La commande `start` redémarre le service avec l’image existante.
-- Pour **limiter les droits et séparer les historiques**, créez des [clés nominatives](docs/installation.md#clés-nominatives). Les deux clés générales du fichier `.env` donnent accès à toutes les bases.
+- Pour **limiter les droits**, attribuez les bases aux [groupes](docs/administration.md#organiser-les-services). Les [clés d’intégration](docs/installation.md#clés-nominatives) ont leurs propres droits. Désactivez la clé de lecture générale avec `ALLOW_SHARED_READER=false` si elle n’est plus nécessaire.
 - Pour **ouvrir le service à d’autres postes**, suivez la [procédure de partage en HTTPS](docs/installation.md#3-partager-en-https). Plusieurs services peuvent utiliser des [installations isolées](docs/installation.md#isoler-deux-installations).
 - Pour **retrouver une conversation ou comprendre une erreur d’import**, consultez le [guide de dépannage](README.fr.md#résoudre-un-problème). Si tout le service est indisponible, [vérifiez les conteneurs et les journaux](docs/installation.md#surveiller-les-services).
 

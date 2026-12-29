@@ -19,3 +19,6 @@ extend-exclude = ["backend/.venv"]
 # E et F activent pycodestyle et Pyflakes, I trie les imports, UP modernise le code, B active Bugbear.
 select = ["E", "F", "I", "UP", "B"]
 ignore = ["E501"]  # Le formateur gère la longueur des lignes sans bloquer les contrôles.
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"

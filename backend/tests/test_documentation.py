@@ -8,6 +8,27 @@ import app
 
 ROOT = Path(__file__).resolve().parents[2]
 API = ROOT / "docs" / "api.md"
+GUIDES = [
+    *ROOT.glob("README*.md"),
+    *(ROOT / "docs").glob("*.md"),
+    ROOT / "demo" / "README.md",
+]
+
+
+def _role_guides():
+    """Rechercher les fiches du projet sans parcourir le corpus ou les sauvegardes."""
+    for folder in (".github", "backend", "demo", "deploy", "docs", "e2e", "examples"):
+        yield from (ROOT / folder).rglob("AGENTS.md")
+
+
+def test_role_index():
+    """Garder un chemin aller-retour entre le thésaurus et chaque fiche métier."""
+    index = ROOT / "AGENTS.md"
+    text = index.read_text(encoding="utf-8")
+    for guide in _role_guides():
+        assert f"]({guide.relative_to(ROOT).as_posix()})" in text
+        links = re.findall(r"\]\(([^)\s]+)\)", guide.read_text(encoding="utf-8"))
+        assert any((guide.parent / link).resolve() == index for link in links)
 
 
 def test_api_routes_documented():
@@ -32,7 +53,7 @@ def test_api_examples_compile():
 def test_local_links():
     """Contrôler les liens Markdown relatifs et les ancres des titres français."""
     broken = []
-    for guide in [*ROOT.glob("README*.md"), *(ROOT / "docs").glob("*.md")]:
+    for guide in [*GUIDES, ROOT / "AGENTS.md", *_role_guides()]:
         text = re.sub(r"^```.*?^```", "", guide.read_text(encoding="utf-8"), flags=re.M | re.S)
         for link in re.findall(r"\]\(([^)\s]+)\)", text):
             url = urlsplit(link)

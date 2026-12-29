@@ -64,8 +64,11 @@ jobs:
           python -m pip check
       - name: Vérifier le code et son format
         run: |
-          ruff check backend deploy e2e
-          ruff format --check backend deploy e2e
+          ruff check backend deploy e2e demo
+          ruff format --check backend deploy e2e demo
+          ruff check --select E501,D,ANN --line-length 80 \
+            backend/auth.py backend/credentials.py backend/directory{,_store}.py \
+            backend/personal{,_store}.py demo/build.py
       - name: Tester les services et la recherche avec pgvector
         run: python -m pytest -ra
       - uses: actions/setup-node@v7
@@ -76,7 +79,7 @@ jobs:
       - name: Vérifier le JavaScript de l’application
         if: matrix.python == '3.15'
         run: |
-          for file in backend/frontend/*.js; do node --check "$file"; done
+          for file in backend/frontend/*.js demo/*.js; do node --check "$file"; done
           node --test e2e/render.test.cjs
       - name: Installer Chromium et Playwright
         if: matrix.python == '3.15'

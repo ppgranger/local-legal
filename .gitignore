@@ -6,6 +6,7 @@ __pycache__/
 .ruff_cache/
 test-results/
 playwright-report/
+/demo/dist/
 
 # Ne jamais versionner les documents, les comptes ou les sauvegardes.
 /data/*

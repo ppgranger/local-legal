@@ -1,26 +1,131 @@
 # Utiliser l’API locale de Public AI
 
-[Accueil](../README.md) · [Guide d’utilisation](../README.fr.md) · [Administration](installation.md) · [Modèles](modeles.md) · [Développement et tests](developpement.md)
+[Accueil](../README.md) · [Guide d’utilisation](../README.fr.md) · [Comptes et groupes](administration.md) · [Installation](installation.md) · [Modèles](modeles.md) · [Développement et tests](developpement.md)
 
 Pour [retrouver un passage](#rechercher-un-extrait), utilisez `POST /search`. Pour [obtenir une réponse rédigée](#demander-une-réponse) et suivre sa vérification, utilisez `POST /chat`. Dans les deux cas, `affaires` désigne la liste des **identifiants de bases documentaires** obtenus avec `GET /affaires`.
 
-Si vous débutez sans base, vous pouvez [joindre un document à une conversation](#joindre-un-document-à-une-conversation) avec une clé lecteur. Pour le partager avec un service, un administrateur peut [importer le fichier dans une base](#importer-un-fichier-dans-une-base). Le [tableau des points d’entrée](#points-dentrée) récapitule les routes et leurs droits.
+Sans base, vous pouvez [joindre un document à une conversation](#joindre-un-document-à-une-conversation) ou, avec un compte e-mail, [conserver vos originaux](#gérer-ses-documents-personnels). Pour partager un fichier avec un service, un administrateur peut [l’importer dans une base](#importer-un-fichier-dans-une-base) et [accorder l’accès au groupe](#gérer-les-comptes-et-les-groupes) concerné.
 
 ## Authentification et droits
 
-Pour une intégration, envoyez une [clé nominative](installation.md#clés-nominatives) dans l’en-tête `Authorization: Bearer <clé>`. Cet en-tête a priorité sur les cookies. Les clients qui utilisent la même clé générale en mode Bearer partagent le même historique. Gardez les clés hors des URL et des journaux.
-
-Le navigateur utilise une session sur la même origine que l’API. Une clé nominative donne accès aux mêmes conversations dans le navigateur et en mode Bearer. Le renouvellement de la clé invalide les anciennes sessions du compte et conserve son historique. Avec une clé générale, chaque navigateur possède son propre historique, distinct de celui des clients Bearer.
+**Pour un agent**, utilisez une session avec adresse e-mail et mot de passe. Le compte donne accès aux mêmes conversations, pièces jointes et documents personnels sur chaque poste. Les autres comptes, même administrateurs, ne peuvent pas les consulter avec leur propre session.
 
 | Requête | Résultat |
 |---|---|
-| `POST /session` | Envoyez `{"token":"<clé>"}`. Le serveur établit une session avec le cookie HttpOnly `ll_session`, valable au maximum 12 h et invalidé au redémarrage du serveur. |
-| `GET /session` | Renvoie `authenticated`, `role` (`user`, `admin` ou `null`), `auth_required` et `organization`, y compris avant connexion. |
-| `DELETE /session` | Ferme la session du navigateur et efface aussi `ll_browser`, qui identifie l’historique des clés générales. L’historique d’un compte nominatif reste accessible à la reconnexion. |
+| `POST /session` | Envoyez en JSON soit `{"email":"agent@example.test","password":"<mot de passe>"}`, soit `{"token":"<clé>"}`. Une connexion réussie renvoie l’état de la session et pose le cookie `ll_session` (HttpOnly, SameSite Strict). Durée maximale de 12 h, avec invalidation au redémarrage du serveur. |
+| `GET /session` | Renvoie `authenticated`, `role` (`user`, `admin` ou `null`), `auth_required`, `organization`, `user_id`, `name`, `email` et `must_change_password`. Avant connexion ou avec une clé, `user_id` vaut `null` et les champs `name` et `email` sont vides. |
+| `PUT /me/password` | Compte e-mail uniquement. Envoyez `current_password` et le nouveau `password`. Un mot de passe actuel incorrect ou un nouveau mot de passe identique renvoie 400. En cas de succès, la réponse `{"ok":true}` confirme la révocation de toutes les sessions du compte. Reconnectez-vous. |
+| `DELETE /session` | Ferme la session courante et efface aussi `ll_browser`, qui identifie l’historique des clés générales. L’historique d’un compte e-mail reste accessible à la reconnexion. |
 
-Un lecteur peut interroger les bases autorisées, consulter leurs fichiers et notes, [joindre un document](#joindre-un-document-à-une-conversation) à une question et gérer ses propres conversations. Toutes les écritures sous `/affaires` exigent le rôle administrateur. Les administrateurs ont accès à toutes les bases. L’historique et les pièces jointes restent propres au titulaire du fil.
+Conservez les cookies entre les appels. Un compte désactivé, une adresse inconnue ou un mauvais mot de passe donnent la même erreur 401. Lorsque `must_change_password` vaut `true`, les autres routes protégées renvoient 403 jusqu’au changement du mot de passe. Un nouveau mot de passe doit comporter **15 à 256 caractères**, avec au moins un caractère autre qu’un espace blanc.
 
-Pour les requêtes d’écriture, le serveur limite le corps à 2 Mio hors envoi de fichiers. Pour les deux routes d’envoi de fichiers, prévoyez un `Content-Length` et respectez la limite de `MAX_UPLOAD_MB` pour le fichier. Le corps multipart complet peut dépasser cette limite de 1 Mio au maximum. Laissez votre bibliothèque HTTP calculer la longueur et construire l’en-tête `Content-Type` avec le séparateur des parties.
+Cet exemple utilise `httpx` sur l’hôte du serveur. Pour un autre poste, utilisez l’adresse HTTPS de l’instance. Les mots de passe sont lus sans affichage. Si l’administrateur impose un changement à la première connexion, le script demande un nouveau mot de passe puis rétablit la session.
+
+```python
+import getpass
+import httpx
+
+with httpx.Client(base_url="http://127.0.0.1:8000", trust_env=False, timeout=30) as api:
+    email = input("Adresse e-mail : ")
+    password = getpass.getpass("Mot de passe : ")
+    session = api.post("/session", json={"email": email, "password": password})
+    session.raise_for_status()
+    try:
+        if session.json()["must_change_password"]:
+            new = getpass.getpass("Nouveau mot de passe : ")
+            if new != getpass.getpass("Confirmez le mot de passe : "):
+                raise SystemExit("Les mots de passe ne correspondent pas.")
+            change = {"current_password": password, "password": new}
+            api.put("/me/password", json=change).raise_for_status()
+            api.post("/session", json={"email": email, "password": new}).raise_for_status()
+        inventory = api.get("/me/documents").raise_for_status().json()
+        print(len(inventory["documents"]), "documents personnels")
+    finally:
+        api.delete("/session").raise_for_status()
+```
+
+**Pour une intégration par clé**, envoyez une [clé nominative](installation.md#clés-nominatives) dans l’en-tête `Authorization: Bearer <clé>`. Cet en-tête a priorité sur les cookies. Omettez-le pour utiliser la session e-mail. Gardez clés et mots de passe hors des URL et des journaux.
+
+Une clé nominative donne accès aux mêmes conversations dans le navigateur et en mode Bearer. Son renouvellement invalide les anciennes sessions et conserve l’historique. Avec une clé générale, chaque navigateur possède son propre historique et les clients Bearer partagent le leur. Ces historiques restent distincts de ceux des comptes e-mail. `ALLOW_SHARED_READER=false` désactive la clé générale de lecture.
+
+Un lecteur peut interroger les bases autorisées, consulter leurs fichiers et notes, joindre un document à une question et gérer ses propres conversations. Les écritures sous `/affaires` et toutes les routes sous `/admin` exigent le rôle `admin`.
+
+Pour les requêtes d’écriture, le serveur limite le corps à 2 Mio hors envoi de fichiers. Pour les trois routes d’envoi de fichiers, prévoyez un `Content-Length` et respectez la limite de `MAX_UPLOAD_MB` pour le fichier. Le corps multipart complet peut dépasser cette limite de 1 Mio au maximum. Laissez votre bibliothèque HTTP calculer la longueur et construire l’en-tête `Content-Type` avec le séparateur des parties.
+
+## Gérer les comptes et les groupes
+
+Le [guide d’administration](administration.md) décrit les opérations dans l’interface. Pour créer les premiers comptes par API, utilisez la clé d’administration. Les routes ci-dessous gèrent les comptes e-mail et leurs groupes. Les clés nominatives restent gérées séparément sur le serveur.
+
+### Comptes
+
+| Méthode et route | Utilisation |
+|---|---|
+| `GET /admin/users` | Renvoie `users`. Chaque compte contient son `id`, ses champs de profil et de droits, `must_change_password`, `created_at` et `last_login_at` (valeur `null` avant la première connexion). |
+| `POST /admin/users` | Créer un compte. Envoyez `name`, `email`, `password` et les options souhaitées. Retour 201 avec le compte créé, sans mot de passe ni empreinte. |
+| `PUT /admin/users/{id}` | Remplacer le profil et les droits en envoyant `name`, `email`, `role`, `active`, `all_bases`, `bases` et `groups`. Retour 200 avec le compte mis à jour. |
+| `POST /admin/users/{id}/password` | Réinitialiser le mot de passe d’un autre compte avec `password` et, si nécessaire, `must_change_password`. Révoque ses sessions. |
+| `POST /admin/users/{id}/revoke` | Révoquer toutes les sessions de ce compte sans modifier son mot de passe. Aucun corps requis. |
+| `DELETE /admin/users/{id}` | Supprimer le compte, ses appartenances, ses conversations, leurs pièces jointes et ses documents personnels. Les bases partagées subsistent. |
+
+Le nom comporte de 1 à 120 caractères sur une ligne. L’adresse e-mail est unique, normalisée sans distinction de casse et limitée à 254 caractères à l’enregistrement. La création et la réinitialisation attendent un mot de passe conforme aux [règles de connexion](#authentification-et-droits). Le champ `must_change_password` vaut `true` par défaut dans ces deux opérations. Le serveur stocke une empreinte Argon2id.
+
+Par défaut, un compte est actif (`"active": true`), lecteur (`"role": "user"`) et sans accès aux bases (`"all_bases": false`, `"bases": []`, `"groups": []`). Un administrateur (`"role": "admin"`) accède à toutes les bases.
+
+Pour suspendre l’accès sans perdre les documents ni les fils, conservez le profil et les droits et passez `active` à `false`. Un changement d’adresse, de rôle ou d’état révoque les sessions. Un administrateur connecté par e-mail ne peut ni se désactiver, ni se retirer le rôle administrateur, ni supprimer son compte. Pour modifier son propre mot de passe, il utilise `PUT /me/password`.
+
+### Groupes et journal
+
+| Méthode et route | Utilisation |
+|---|---|
+| `GET /admin/groups` | Renvoie `groups`. Chaque groupe contient `id`, `name`, `description`, `all_bases`, `bases` et `members`. |
+| `POST /admin/groups` | Envoyez un nom unique de 1 à 120 caractères et, si besoin, une description de 500 caractères au maximum, les bases et les membres. Retour 201 avec le groupe créé. |
+| `PUT /admin/groups/{id}` | Remplacer le groupe avec `name`, `description`, `all_bases`, `bases` et `members`. Retour 200 avec le groupe mis à jour. |
+| `DELETE /admin/groups/{id}` | Retirer le groupe et les droits qu’il accorde. Les comptes des membres et les bases sont conservés. |
+| `GET /admin/audit` | Renvoie dans `events` les 100 dernières opérations de gestion, de la plus récente à la plus ancienne. Chaque entrée donne `created_at`, `actor`, `action` et `target`. |
+
+Pour donner à deux agents l’accès à une base « Urbanisme », envoyez par exemple ce corps à `POST /admin/groups`. Remplacez les valeurs de `bases` par les identifiants de `GET /affaires` et celles de `members` par les identifiants de `GET /admin/users`.
+
+```json
+{
+  "name": "Accueil urbanisme",
+  "description": "Agents chargés de renseigner le public",
+  "all_bases": false,
+  "bases": ["a12b345c678d"],
+  "members": ["9d0706de656746cb8c0bc62165db0001", "9d0706de656746cb8c0bc62165db0002"]
+}
+```
+
+Chaque agent cumule ses bases directes et celles de ses groupes. Pour donner accès à toutes les bases actuelles et futures, passez `all_bases` à `true` sur un groupe ou un compte. Cette option conserve le rôle lecteur. Les changements d’habilitation prennent effet dès la requête suivante. Vous pouvez aussi ajouter l’identifiant du groupe au tableau `groups` de la fiche de l’agent.
+
+**Avant un PUT sur un compte ou un groupe**, relisez la fiche dans la liste et renvoyez tous les champs modifiables. Les champs facultatifs omis reprennent leur valeur par défaut. Omettre `members` retire par exemple tous les membres du groupe. N’envoyez ni `id`, ni dates, ni champs de mot de passe.
+
+Une référence inexistante dans `bases`, `members` ou `groups` renvoie 400 et annule l’opération. Un doublon de nom de groupe ou d’adresse e-mail renvoie 409. Les suppressions sous `/admin`, les réinitialisations et les révocations réussies renvoient `{"ok":true}`.
+
+## Gérer ses documents personnels
+
+Utilisez une [session e-mail](#authentification-et-droits). Ces routes renvoient 403 avec une clé, même administrateur. Chaque compte dispose d’un espace distinct, limité à **200 documents et 500 Mio** au total pour les fichiers originaux.
+
+| Méthode et route | Utilisation |
+|---|---|
+| `GET /me/documents` | Renvoie `documents`, du plus récent au plus ancien, ainsi que `used_bytes`, `quota_bytes`, `max_documents` et `max_upload_bytes`. |
+| `POST /me/documents` | Déposer un original dans le champ `file` en `multipart/form-data` avec `Content-Length`. Retour 201 avec `id`, `name`, `size` en octets et `created_at`. La liste reprend ces mêmes champs. |
+| `GET /me/documents/{id}/file` | Télécharger l’original en `application/octet-stream`. Le nom est indiqué dans `Content-Disposition`. |
+| `DELETE /me/documents/{id}` | Supprimer l’original et son texte extrait de l’espace personnel. Retour 204 sans corps. Les copies déjà jointes à des fils restent disponibles. |
+
+Les [formats et limites des pièces jointes](#joindre-un-document-à-une-conversation) s’appliquent. Un nom déjà utilisé dans cet espace, même avec une casse différente, renvoie 409. Un dépassement de quota renvoie 413. Un document absent ou appartenant à un autre compte renvoie 404.
+
+Pour interroger un document personnel, créez un fil avec `POST /conversations` puis appelez `POST /chat` avec les identifiants renvoyés par le serveur. Dans cet exemple, `conversation_id` désigne le fil et `personal_document_id` désigne l’original dans votre espace.
+
+```json
+{
+  "conversation_id": "eadfe2727750",
+  "personal_document_id": "f40b2ecf940d4f1cb372e7f7ff767883",
+  "affaires": [],
+  "message": "Quelle salle peut accueillir 65 personnes assises ?"
+}
+```
+
+Chaque envoi de `personal_document_id` crée une copie du texte dans le fil lorsque l’échange est enregistré. Pour poursuivre dans ce même fil, utilisez **`attachment_id`** avec l’identifiant reçu dans l’événement `attachment` du [flux de réponse](#demander-une-réponse). Cet identifiant est distinct de celui de l’original. La suppression du fil efface ses copies et préserve l’original personnel. La recherche `POST /search` se limite aux bases partagées.
 
 ## Rechercher un extrait
 
@@ -65,7 +170,7 @@ Chaque passage local contient `affaire`, `source`, `page`, `excerpt` et `score`.
 
 ## Demander une réponse
 
-`POST /chat` reprend les mêmes champs. La liste `affaires` reste obligatoire et peut être vide avec une [recherche Web ponctuelle](#ajouter-une-recherche-web-à-une-question) ou une [pièce jointe](#joindre-un-document-à-une-conversation). Le serveur retient jusqu’à cinq passages des bases et quatre résultats Web par question. Les extraits de la pièce jointe s’y ajoutent.
+`POST /chat` reprend les mêmes champs. La liste `affaires` reste obligatoire et peut être vide avec une [recherche Web ponctuelle](#ajouter-une-recherche-web-à-une-question), une [pièce jointe du fil](#joindre-un-document-à-une-conversation) ou un [document personnel](#gérer-ses-documents-personnels). Le serveur retient jusqu’à cinq passages des bases et quatre résultats Web par question. Les extraits de la pièce jointe s’y ajoutent.
 
 La réponse HTTP est un flux `application/x-ndjson` avec un objet JSON par ligne. Le champ `type` détermine comment traiter chaque événement. Ajoutez ce bloc à la suite du script précédent pour poser la même question sans l’enregistrer. Si vous voulez [conserver la conversation](#conserver-une-conversation), insérez d’abord le bloc de création du fil.
 
@@ -127,19 +232,20 @@ Dans le tableau `messages`, chaque message contient `role` et `content`. Celui d
 
 - Une sélection non vide lie immédiatement le fil à ces bases. Tant que le fil est vide et sans base, vous pouvez définir la sélection avec `PUT /conversations/{id}` ou au premier échange.
 - Après un premier échange sans base (Web, pièce jointe ou les deux), la sélection reste vide. Ouvrez un nouveau fil pour ajouter une base. Tout changement de sélection valide sur un fil déjà lié renvoie 409. L’ordre des identifiants ne compte pas.
-- Si une base devient inaccessible, le fil disparaît de la liste et sa consultation renvoie 404.
+- Si une base devient inaccessible, le fil disparaît de la liste et sa consultation renvoie 404. Pour un compte e-mail, rendre l’accès à toutes les bases du fil permet de le retrouver.
 - Sans `conversation_id`, le serveur ne conserve pas l’échange. Vous pouvez fournir `history`, une liste de 200 objets au maximum avec `role` (`user` ou `assistant`) et `content`. Avec un fil existant, seul l’historique enregistré est utilisé. Le modèle reçoit les messages récents selon la place disponible, jusqu’à 20 par défaut (`MAX_HISTORY_MESSAGES`).
 
 ## Joindre un document à une conversation
 
-Un lecteur ou un administrateur peut analyser **un document par question** dans son propre fil, sans le verser dans une base partagée. Créez d’abord le fil avec `POST /conversations`. Les deux appels suivants renvoient le [même flux NDJSON](#demander-une-réponse).
+Un lecteur ou un administrateur peut analyser **un document par question** dans son propre fil, sans le verser dans une base partagée. Créez d’abord le fil avec `POST /conversations`. Les trois appels suivants renvoient le [même flux NDJSON](#demander-une-réponse).
 
 | Action | Requête |
 |---|---|
-| Envoyer un nouveau document | `POST /chat/attachment` en `multipart/form-data` avec `Content-Length`. Envoyez exactement un fichier `file` et un champ texte `payload` contenant la question au format JSON. Omettez `attachment_id`. |
+| Envoyer un nouveau document | `POST /chat/attachment` en `multipart/form-data` avec `Content-Length`. Envoyez exactement un fichier `file` et un champ texte `payload` contenant la question au format JSON. Omettez `attachment_id` et `personal_document_id`. |
+| Joindre un [document personnel](#gérer-ses-documents-personnels) | `POST /chat` en JSON avec `personal_document_id` choisi dans `GET /me/documents`. Une session e-mail est nécessaire. |
 | Réutiliser un document déjà enregistré | `POST /chat` en JSON. Ajoutez `attachment_id` (1 à 64 caractères) avec la valeur reçue dans `attachment.id` ou retrouvée dans le message utilisateur via `GET /conversations/{id}`. |
 
-Dans les deux cas, renseignez `conversation_id`, `message` et `affaires`. Pour interroger la pièce seule, utilisez `"affaires": []` dès le premier échange. Pour la comparer à vos bases, conservez leurs identifiants à chaque envoi. Vous pouvez ajouter une requête publique `web_query` distincte. Sans `attachment_id` dans une relance par `/chat`, le serveur ne relit pas la pièce. Il faut alors fournir au moins une base ou une recherche Web.
+Dans chaque cas, renseignez `conversation_id`, `message` et `affaires`. Pour interroger la pièce seule, utilisez `"affaires": []` dès le premier échange. Pour la comparer à vos bases, conservez leurs identifiants à chaque envoi. Vous pouvez ajouter une requête publique `web_query` distincte. Sans `attachment_id` ni `personal_document_id` dans une relance par `/chat`, le serveur ne relit pas la pièce. Il faut alors fournir au moins une base ou une recherche Web.
 
 Exécutez cet exemple Python depuis la racine du projet avec `httpx` installé dans votre [environnement Python](developpement.md#préparer-un-environnement-isolé). Il crée un fil, analyse le [règlement fictif](../examples/reservation_salles.md) et pose une deuxième question sur la même pièce. Vérifiez que la réponse cite la salle des Tilleuls, qui accueille 80 personnes assises.
 
@@ -199,9 +305,9 @@ Pour une pièce jointe, un document vide, illisible ou sans texte exploitable re
 
 Les extraits portent `"kind": "attachment"`, le nom du fichier dans `source`, le texte dans `excerpt` et le numéro de page du PDF ou `null` dans `page`. Ils n’ont ni identifiant de base ni score. Si la pièce dépasse le contexte disponible, le serveur signale `partial: true` dans `retrieval.probes` et émet un avertissement. Une question plus précise peut faire ressortir d’autres passages.
 
-Avec l’échange, PostgreSQL conserve le texte extrait, les repères de pages et les métadonnées de la pièce. Le fichier original reste à la charge de l’utilisateur. La pièce est accessible uniquement dans le fil de son propriétaire. Les clients partageant la même clé générale en mode Bearer partagent aussi ces pièces. Supprimer le fil supprime ses pièces jointes.
+Avec l’échange, PostgreSQL conserve le texte extrait, les repères de pages et les métadonnées de la pièce. Pour un fichier envoyé directement par `/chat/attachment`, conservez vous-même l’original. La pièce est accessible uniquement dans le fil de son propriétaire. Les clients partageant la même clé générale en mode Bearer partagent aussi ces pièces. Supprimer le fil supprime ses pièces jointes.
 
-L’absence de `conversation_id` ou l’envoi simultané d’un fichier et de `attachment_id` renvoie 422. Une pièce ou une conversation inaccessible renvoie 404. Un changement de sélection de bases sur un fil déjà lié renvoie 409.
+Pour joindre un document, l’absence de `conversation_id` ou l’envoi de plusieurs éléments parmi `file`, `attachment_id` et `personal_document_id` renvoie 422. Une pièce ou une conversation inaccessible renvoie 404. Un changement de sélection de bases sur un fil déjà lié renvoie 409.
 
 ## Ajouter une recherche Web à une question
 
@@ -237,7 +343,7 @@ Le serveur ne soumet aucun formulaire et ne télécharge pas ces PDF. Traitez le
 
 ## Importer un fichier dans une base
 
-Avec une clé d’administration, vous pouvez rendre un fichier accessible à tous les lecteurs autorisés sur cette base.
+Avec le rôle administrateur, vous pouvez rendre un fichier accessible à tous les lecteurs autorisés sur cette base.
 
 1. Relevez l’identifiant `id` de la base de fichiers dans `GET /affaires`. Pour en créer une, envoyez par exemple `{"name":"Vie associative"}` à `POST /affaires` et récupérez `id` dans la réponse 201.
 2. Envoyez le [règlement fictif](../examples/reservation_salles.md) à `POST /affaires/{id}/documents` en `multipart/form-data`, dans le champ `file`. La réponse 202 `{"name":"reservation_salles.md","status":"pending"}` confirme la réception. L’indexation se poursuit en arrière-plan.
@@ -248,7 +354,7 @@ Un second envoi sous le même nom renvoie 409. Pour actualiser un fichier exista
 
 ## Créer une base à partir d’un site internet
 
-Avec une clé d’administration, envoyez à `POST /affaires` un nom et l’URL HTTPS publique finale du site ou de la rubrique. Remplacez l’adresse d’exemple. Utilisez un nom de domaine sans identifiants, paramètres ni fragment. Les champs `site_url` et `path` sont exclusifs.
+Avec le rôle administrateur, envoyez à `POST /affaires` un nom et l’URL HTTPS publique finale du site ou de la rubrique. Remplacez l’adresse d’exemple. Utilisez un nom de domaine sans identifiants, paramètres ni fragment. Les champs `site_url` et `path` sont exclusifs.
 
 ```json
 {
@@ -263,7 +369,7 @@ Suivez la progression dans `GET /affaires`. Le champ `indexing.state` peut valoi
 
 ## Points d’entrée
 
-Les chemins ci-dessous sont relatifs à l’origine du serveur. Les réponses sont en JSON, sauf les flux de `/chat` et `/chat/attachment` et les téléchargements de fichiers. Les [routes de session](#authentification-et-droits) figurent en début de guide.
+Les chemins ci-dessous sont relatifs à l’origine du serveur. Les réponses avec contenu sont en JSON, sauf les flux de `/chat` et `/chat/attachment` et les téléchargements de fichiers. Les routes de [session](#authentification-et-droits), de [gestion des comptes et des groupes](#gérer-les-comptes-et-les-groupes) et des [documents personnels](#gérer-ses-documents-personnels) figurent en début de guide.
 
 | Méthode et route | Utilisation |
 |---|---|
@@ -300,9 +406,9 @@ Avant le début du flux, les erreurs de requête comportent généralement un ch
 | Code | Vérification |
 |---|---|
 | 400 ou 422 | Vérifiez les champs, les longueurs, le format du fichier et l’URL publique. |
-| 401 ou 403 | Vérifiez la clé ou la session, le rôle, l’origine de la requête et les options Web du serveur. |
+| 401 ou 403 | Vérifiez la session avec `GET /session`, notamment `authenticated`, `must_change_password` et `role`. Contrôlez l’en-tête `Authorization`, l’origine de la requête et les options Web du serveur. |
 | 404 | Vérifiez l’identifiant, les droits sur chaque base et la disponibilité de la conversation ou du fichier. |
-| 409 | Vérifiez les doublons, les dossiers qui se recouvrent, les changements de sélection et les synchronisations en cours. |
-| 411 ou 413 | Fournissez la longueur du contenu et respectez les limites de taille. |
-| 429 | Après 15 échecs de connexion en une minute depuis la même adresse, attendez une minute avant de réessayer. |
+| 409 | Vérifiez les doublons, les actions sur votre propre compte administrateur, les dossiers qui se recouvrent, les changements de sélection et les synchronisations en cours. |
+| 411 ou 413 | Fournissez la longueur du contenu et respectez les limites de taille et les quotas de votre espace personnel. |
+| 429 | Après 15 tentatives de connexion échouées ou encore en cours en une minute depuis la même adresse IP, attendez une minute avant de réessayer. |
 | 503 | Pour `/health/ready`, lisez directement `database`, `ollama`, `chat_installed`, `embed_installed` et `verify_installed` dans le corps JSON. Pour un échec d’indexation ou de génération de la note, vérifiez aussi les journaux du serveur. |

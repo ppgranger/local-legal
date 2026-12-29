@@ -50,35 +50,6 @@ function handle(fn) {
   };
 }
 
-async function request(path, method = 'GET', body, signal) {
-  const started = sessionId;
-  const options = { method, signal, cache: 'no-store', credentials: 'same-origin' };
-  if (body instanceof FormData) options.body = body;
-  else if (body !== undefined) {
-    options.headers = { 'Content-Type': 'application/json' };
-    options.body = JSON.stringify(body);
-  }
-  let result;
-  try {
-    result = await fetch(path, options);
-  } catch (error) {
-    if (error.name === 'AbortError') throw error;
-    throw new Error('Serveur inaccessible. Vérifiez la connexion puis réessayez.');
-  }
-  if (started !== sessionId) throw new DOMException('Session terminée', 'AbortError');
-  if (result.status === 401 && path !== '/session') {
-    location.reload();
-    throw new DOMException('Session expirée', 'AbortError');
-  }
-  if (!result.ok) {
-    const data = await result.json().catch(() => ({}));
-    throw new Error(typeof data.detail === 'string' ? data.detail :
-      `Opération impossible (erreur ${result.status}).${result.status === 422 ? ' Vérifiez les champs saisis.' : ''}`);
-  }
-  if (path === '/chat' || path === '/chat/attachment') return result;
-  return result.status === 204 ? {} : await result.json();
-}
-
 function showDialog(title, html, wide = false) {
   $('#modal-title').textContent = title;
   $('#modal-error').hidden = true;
@@ -140,7 +111,9 @@ document.addEventListener('keydown', event => {
 function showView(name) {
   closeDrawer();
   lastView = name;
-  for (const id of ['workspace', 'catalog', 'lookup']) $('#' + id).hidden = name !== id;
+  for (const id of ['workspace', 'catalog', 'lookup', 'admin', 'personal']) $('#' + id).hidden = name !== id;
+  $('#administration').setAttribute('aria-current', name === 'admin' ? 'page' : 'false');
+  $('#my-documents').setAttribute('aria-current', name === 'personal' ? 'page' : 'false');
   $('#library').setAttribute('aria-current', name === 'catalog' ? 'page' : 'false');
   $('#search').setAttribute('aria-current', name === 'lookup' ? 'page' : 'false');
   $('#export').hidden = name !== 'workspace' || !messages.length;
@@ -148,18 +121,77 @@ function showView(name) {
     renderCatalog();
     $('#filter').focus();
   } else if (name === 'lookup') $('#query').focus();
-  else if (!mobile.matches) input.focus({ preventScroll: true });
+  else if (name === 'workspace' && !mobile.matches) input.focus({ preventScroll: true });
 }
 
 $('#library').onclick = () => showView('catalog');
+$('#administration').onclick = handle(() => openAdmin());
+$('#my-documents').onclick = handle(() => openPersonal());
 $('#search').onclick = () => showView('lookup');
 all('.return').forEach(button => button.onclick = () => showView('workspace'));
 
-$('#show-key').onclick = () => {
-  const field = $('#key');
-  field.type = field.type === 'password' ? 'text' : 'password';
-  $('#show-key').setAttribute('aria-label', field.type === 'password' ? 'Afficher la clé' : 'Masquer la clé');
-  $('#show-key').innerHTML = icon(field.type === 'password' ? 'eye' : 'eye-off');
+function reveal(button, visible) {
+  const field = $('#' + button.dataset.reveal);
+  field.type = visible ? 'text' : 'password';
+  button.setAttribute('aria-label', (visible ? 'Masquer ' : 'Afficher ') + (field.id === 'key' ? 'la clé' : 'le mot de passe'));
+  button.innerHTML = icon(visible ? 'eye-off' : 'eye');
+}
+all('[data-reveal]').forEach(button => {
+  button.onclick = () => reveal(button, $('#' + button.dataset.reveal).type === 'password');
+});
+
+function loginMode(key) {
+  $('#with-key').setAttribute('aria-pressed', String(key));
+  $('#with-email').setAttribute('aria-pressed', String(!key));
+  $('#credentials').hidden = $('#email-help').hidden = $('#email').disabled = $('#password').disabled = key;
+  $('#access-key').hidden = $('#key-help').hidden = $('#key').disabled = !key;
+  $('#sign-in .error').hidden = true;
+  $('#password').value = $('#key').value = '';
+  all('[data-reveal]').forEach(button => reveal(button, false));
+  $(key ? '#key' : '#email').focus();
+}
+$('#with-email').onclick = () => loginMode(false);
+$('#with-key').onclick = () => loginMode(true);
+
+function passwordForm(container) {
+  container.replaceChildren($('#password-form').content.cloneNode(true));
+  const form = $('#change-password');
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const error = form.querySelector('.error');
+    const submit = form.querySelector('[type=submit]');
+    error.hidden = true;
+    submit.disabled = true;
+    try {
+      const password = $('#new-password').value;
+      if (password !== $('#confirm-password').value) throw new Error('Les mots de passe ne correspondent pas.');
+      await request('/me/password', 'PUT', {current_password: $('#old-password').value, password});
+      form.reset();
+      sessionChanges?.postMessage('logout');
+      sessionStorage.setItem('public-ai:password-changed', '1');
+      location.reload();
+    } catch (err) {
+      error.textContent = err.message;
+      error.hidden = false;
+      submit.disabled = false;
+    }
+  };
+}
+
+$('#profile').onclick = () => {
+  const role = isAdmin() ? 'Administrateur' : 'Lecteur';
+  showDialog('Mon compte', `<dl>
+    ${session.user_id ? `<dt>Nom</dt><dd>${esc(session.name)}</dd><dt>E-mail</dt><dd>${esc(session.email)}</dd>` :
+      '<dt>Connexion</dt><dd>Clé d’accès</dd>'}
+    <dt>Rôle</dt><dd>${role}</dd><dt>Bases accessibles</dt><dd>${bases.length}</dd></dl>
+    <div class="actions">${session.user_id ? '<button class="btn" id="edit-password">Changer le mot de passe</button>' : ''}
+    <button class="btn" id="logout-profile">Se déconnecter</button></div>`);
+  $('#logout-profile').onclick = $('#sign-out').onclick;
+  if (session.user_id) $('#edit-password').onclick = () => {
+    showDialog('Changer le mot de passe', '');
+    passwordForm($('#modal'));
+    $('#old-password').focus();
+  };
 };
 
 $('#sign-in').onsubmit = handle(async () => {
@@ -168,18 +200,20 @@ $('#sign-in').onsubmit = handle(async () => {
   errorBox.hidden = true;
   button.disabled = true;
   try {
-    const data = await request('/session', 'POST', { token: $('#key').value.trim() });
-    $('#key').value = '';
+    const credentials = $('#key').disabled ?
+      { email: $('#email').value.trim(), password: $('#password').value } : { token: $('#key').value.trim() };
+    const data = await request('/session', 'POST', credentials);
+    $('#key').value = $('#password').value = '';
     sessionChanges?.postMessage('login');
     await boot(data);
   } catch (error) {
     errorBox.hidden = false;
     errorBox.textContent = error.message;
-    $('#key').focus();
+    $($('#key').disabled ? '#password' : '#key').focus();
   } finally { button.disabled = false; }
 });
 
-$('#sign-out').onclick = handle(async () => {
+$('#leave-renew').onclick = $('#sign-out').onclick = handle(async () => {
   generation?.abort();
   await request('/session', 'DELETE');
   sessionId++;
@@ -192,9 +226,26 @@ async function boot(data) {
     session = data || await request('/session');
     all('[data-org]').forEach(el => { el.textContent = session.organization || 'Espace documentaire'; });
     $('#loading').hidden = true;
-    $('#login').hidden = session.authenticated;
-    $('#app').hidden = !session.authenticated;
-    if (!session.authenticated) return;
+    $('#login').hidden = session.authenticated && !session.must_change_password;
+    $('#app').hidden = !$('#login').hidden;
+    $('#sign-in').hidden = !!session.must_change_password;
+    $('#renew').hidden = !session.must_change_password;
+    if (!session.authenticated) {
+      if (sessionStorage.getItem('public-ai:password-changed')) {
+        sessionStorage.removeItem('public-ai:password-changed');
+        toast('Mot de passe enregistré. Reconnectez-vous avec votre nouveau mot de passe.');
+      }
+      return;
+    }
+    if (session.must_change_password) {
+      $('#renew-email').textContent = session.email;
+      passwordForm($('#renew-form'));
+      $('#old-password').focus();
+      return;
+    }
+    $('#my-documents').hidden = $('#my-name').hidden = !session.user_id;
+    $('#my-name').textContent = session.name || '';
+    $('#administration').hidden = !isAdmin();
     $('#sidebar').inert = mobile.matches;
     $('#role').textContent = isAdmin() ? 'Administrateur' : 'Lecteur';
     $('#sign-out').hidden = !session.auth_required;
@@ -269,6 +320,10 @@ $('#service').onclick = $('#model').onclick = showStatus;
 
 $('#help').onclick = () => showDialog('Utiliser Public AI', `
   <div class="instructions">
+    ${session.user_id ? `<h3>Mes documents</h3>
+      <p>Pour conserver un original dans votre espace privé, ouvrez « Mes documents ». Le bouton « Interroger » ouvre un nouveau fil sans base sélectionnée. Supprimer l’original laisse les copies des conversations en place.</p>` : ''}
+    ${isAdmin() ? `<h3>Gérer les accès</h3>
+      <p>Dans « Administration », créez les groupes et les comptes. Un agent peut consulter les bases attribuées à son compte et celles de tous ses groupes. Pour donner accès à un document à plusieurs agents, ajoutez-le à une base partagée.</p>` : ''}
     <h3>Analyser un document dans une conversation</h3>
     <p>Cliquez sur « Joindre » ou déposez un fichier sur le champ de saisie. Choisissez « Résumer » ou écrivez votre question, puis envoyez-la. Vous pouvez joindre un PDF, DOCX, ODT, XLSX, CSV, TXT ou MD${server.max_upload_mb ? ` de ${Number(server.max_upload_mb)} Mo maximum` : ''}, même sans base sélectionnée.</p>
     <p>Le texte extrait reste dans ce fil. Vous pouvez poursuivre l’analyse, retirer la pièce de la prochaine question avec la croix, ou cliquer sur son nom dans un message pour la réutiliser. Supprimer la conversation supprime également ses pièces jointes.</p>
@@ -288,7 +343,7 @@ $('#help').onclick = () => showDialog('Utiliser Public AI', `
     <h3>Public AI</h3>
     <p>L’assistant documentaire libre du service public. Logiciel libre sous licence GNU AGPL v3.</p>
     <h3>Historique</h3>
-    <p>Le serveur associe votre historique à votre compte si vous utilisez une clé individuelle. Avec une clé partagée, l’historique est lié au navigateur et la déconnexion vous en fait perdre l’accès. Utilisez le menu de la conversation pour la renommer ou la supprimer. Pour l’exporter en Markdown, ouvrez-la puis utilisez le bouton de téléchargement.</p>
+    <p>Avec un compte e-mail ou une clé individuelle, vous retrouvez votre historique sur chaque appareil. Avec une clé générale, l’historique est lié au navigateur et la déconnexion vous en fait perdre l’accès. Utilisez le menu de la conversation pour la renommer ou la supprimer. Pour l’exporter en Markdown, ouvrez-la puis utilisez le bouton de téléchargement.</p>
   </div>`);
 
 async function loadBases(first = false) {
@@ -425,6 +480,7 @@ $('#scope').onclick = $('#lookup-scope').onclick = () => chooseBases();
 
 function setAttachment(item) {
   attachment = item;
+  $('#attachment-origin').textContent = item?.personalId ? 'Copie de Mes documents' : 'Ce fil uniquement';
   $('#attach').title = item ? 'Remplacer la pièce jointe pour cette question' : 'Joindre un document à cette conversation';
   $('#attachment-preview').hidden = !item;
   $('#attachment-name').title = $('#attachment-name').textContent = item?.name || '';
@@ -893,6 +949,13 @@ function newConversation() {
 }
 
 $('#new').onclick = newConversation;
+function usePersonalDocument(document) {
+  if (generation) return toast('Arrêtez la génération en cours avant de changer de conversation.');
+  newConversation();
+  setScope([]);
+  setAttachment({personalId: document.id, name: document.name, size: document.size});
+  input.focus();
+}
 $('#history').onclick = handle(async e => {
   const button = e.target.closest('button');
   if (!button) return;
@@ -1120,7 +1183,8 @@ function sendQuestion(payload, signal) {
     form.append('payload', JSON.stringify(payload));
     return request('/chat/attachment', 'POST', form, signal);
   }
-  if (attachment) payload.attachment_id = attachment.id;
+  if (attachment?.personalId) payload.personal_document_id = attachment.personalId;
+  else if (attachment) payload.attachment_id = attachment.id;
   return request('/chat', 'POST', payload, signal);
 }
 
@@ -1214,10 +1278,10 @@ questionForm.onsubmit = handle(async () => {
   }
 });
 
-boot();
+const appReady = boot();
 let polling = false;
 setInterval(async () => {
-  if (document.hidden || !session.authenticated || polling || !$('#loading').hidden) return;
+  if (document.hidden || !session.authenticated || session.must_change_password || polling || !$('#loading').hidden) return;
   // Suivre de près les imports et synchronisations. Espacer ensuite les requêtes
   // pour limiter le trafic lorsque de nombreux agents gardent leur fenêtre ouverte.
   const follow = Date.now() < watchUntil || bases.some(indexBusy);
@@ -1227,5 +1291,5 @@ setInterval(async () => {
   finally { polling = false; }
 }, 5000);
 setInterval(() => {
-  if (!document.hidden && session.authenticated) refreshStatus();
+  if (!document.hidden && session.authenticated && !session.must_change_password) refreshStatus();
 }, 30000);

@@ -13,6 +13,7 @@ import context
 import conversations
 import corpus
 import httpx
+import personal
 import rag
 import runtime
 import sitecrawl
@@ -59,6 +60,9 @@ class ChatRequest(Query):
     history: list[dict] = Field(default_factory=list, max_length=200)
     conversation_id: str | None = Field(default=None, min_length=1, pattern=r"^[^\x00]+$")
     attachment_id: str | None = Field(
+        default=None, min_length=1, max_length=64, pattern=r"^[^\x00]+$"
+    )
+    personal_document_id: str | None = Field(
         default=None, min_length=1, max_length=64, pattern=r"^[^\x00]+$"
     )
 
@@ -444,7 +448,7 @@ async def _generate(req, bases, history, owner, *, site=None, attachment=None):
 
 @router.post("/chat")
 async def chat(req: ChatRequest, request: Request):
-    if not req.affaires and not req.web_query and not req.attachment_id:
+    if not (req.affaires or req.web_query or req.attachment_id or req.personal_document_id):
         raise HTTPException(
             422, "Joignez un document, sélectionnez une base ou ajoutez une recherche Web."
         )
@@ -463,13 +467,14 @@ async def chat_attachment(request: Request):
             req = ChatRequest.model_validate_json(payload)
         except ValidationError as exc:
             raise HTTPException(422, "Vérifiez la question et les sources sélectionnées.") from exc
-        if req.attachment_id:
-            raise HTTPException(422, "Joignez un seul document par question.")
         return await _chat_response(req, request, file)
 
 
 async def _chat_response(req: ChatRequest, request: Request, file: UploadFile | None = None):
-    if (file or req.attachment_id) and not req.conversation_id:
+    pieces = sum(bool(item) for item in (file, req.attachment_id, req.personal_document_id))
+    if pieces > 1:
+        raise HTTPException(422, "Joignez un seul document par question.")
+    if pieces and not req.conversation_id:
         raise HTTPException(422, "Une pièce jointe nécessite une conversation.")
     if req.web_query and not config.WEB_SEARCH_ENABLED:
         raise HTTPException(403, "Recherche Web désactivée sur ce serveur.")
@@ -485,6 +490,10 @@ async def _chat_response(req: ChatRequest, request: Request, file: UploadFile | 
     attachment = None
     if file:
         attachment = await attachments.read(file)
+    elif req.personal_document_id:
+        if not request.state.user.user_id:
+            raise HTTPException(403, "Un compte avec adresse e-mail est requis.")
+        attachment = await personal.attachment(owner, req.personal_document_id)
     elif req.attachment_id:
         attachment = await conversations.get_attachment(
             req.conversation_id, owner, req.attachment_id

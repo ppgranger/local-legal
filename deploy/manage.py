@@ -937,7 +937,8 @@ def operate(args):
             native_ollama(cfg["CHAT_MODEL"], hardware.verification_choice(cfg))
         launch(docker, cfg, False, old)
     print(
-        "Serveur prêt. Consultez LOCAL_LEGAL_ADMIN_TOKEN (administration) et LOCAL_LEGAL_USER_TOKEN (consultation) dans .env."
+        "Serveur prêt. Pour le premier accès, utilisez LOCAL_LEGAL_ADMIN_TOKEN de .env "
+        "dans « Clé d’accès », puis créez les comptes dans « Administration »."
     )
     if start:
         explain(cfg)

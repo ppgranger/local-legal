@@ -13,12 +13,16 @@ import context as ctx
 import conversations as convs
 import corpus
 import db
+import directory
 import httpx
 import indexer
+import personal
 import runtime
 import sitecrawl
 import siteindex
 from fastapi import FastAPI, HTTPException, Request, UploadFile
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -92,6 +96,16 @@ app = FastAPI(title="Public AI", lifespan=lifespan, docs_url=None, redoc_url=Non
 app.middleware("http")(auth.protect)
 app.include_router(auth.router)
 app.include_router(assistant.router)
+app.include_router(directory.router)
+app.include_router(personal.router)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    # FastAPI inclut habituellement les valeurs rejetées, parfois le corps entier.
+    if request.url.path.startswith(("/admin/", "/session", "/me/password")):
+        return JSONResponse({"detail": "Vérifiez les champs saisis et leur format."}, 422)
+    return await request_validation_exception_handler(request, exc)
 
 
 # Déclarer HEAD avant le montage de l’interface à la racine. Sans route
@@ -366,11 +380,15 @@ async def get_conversations(request: Request):
 @app.post("/conversations")
 async def create_conversation(request: Request, req: ConversationCreate):
     await assistant.selection(request, req.grounding or [])
-    return await convs.create_conversation(
+    conversation = await convs.create_conversation(
         req.title or "Nouvelle conversation",
         owner=request.state.user.owner,
         grounding=req.grounding,
+        user_id=request.state.user.user_id,
     )
+    if not conversation:
+        raise HTTPException(401, "Compte indisponible.")
+    return conversation
 
 
 @app.get("/conversations/{cid}")

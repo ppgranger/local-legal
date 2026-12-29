@@ -9,8 +9,13 @@
   <meta name="description" content="Public AI, l’assistant documentaire libre du service public.">
   <link rel="icon" href="logo.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="admin.css">
+  <link rel="stylesheet" href="personal.css">
   <script defer src="render.js"></script>
+  <script defer src="api.js"></script>
   <script defer src="app.js"></script>
+  <script defer src="admin.js"></script>
+  <script defer src="personal.js"></script>
 </head>
 <body>
   <section id="loading" class="gate">
@@ -34,21 +39,59 @@
       <form id="sign-in">
         <div class="org"><span data-icon="building"></span><span data-org></span></div>
         <h2>Connexion</h2>
-        <p>Saisissez la clé d’accès fournie par votre administrateur.</p>
-        <label for="key">Clé d’accès</label>
-        <div class="password">
-          <input id="key" type="password" maxlength="512" placeholder="Votre clé d’accès" required autocomplete="current-password" spellcheck="false">
-          <button type="button" class="bare" id="show-key" aria-label="Afficher la clé"><span data-icon="eye"></span></button>
+        <div class="login-method" role="group" aria-label="Mode de connexion">
+          <button type="button" id="with-email" aria-pressed="true" aria-controls="credentials">E-mail</button>
+          <button type="button" id="with-key" aria-pressed="false" aria-controls="access-key">Clé d’accès</button>
+        </div>
+        <div id="credentials">
+          <label for="email">Adresse e-mail</label>
+          <input id="email" type="email" autocomplete="username" required maxlength="320" spellcheck="false" placeholder="prenom.nom@collectivite.fr">
+          <label for="password">Mot de passe</label>
+          <div class="password">
+            <input id="password" type="password" required autocomplete="current-password" maxlength="256" placeholder="Votre mot de passe">
+            <button type="button" class="bare" data-reveal="password" aria-label="Afficher le mot de passe"><span data-icon="eye"></span></button>
+          </div>
+        </div>
+        <div id="access-key" hidden>
+          <label for="key">Clé d’accès</label>
+          <div class="password">
+            <input id="key" type="password" maxlength="512" placeholder="Votre clé d’accès" required disabled autocomplete="off" spellcheck="false">
+            <button type="button" class="bare" id="show-key" data-reveal="key" aria-label="Afficher la clé"><span data-icon="eye"></span></button>
+          </div>
         </div>
         <p class="error" role="alert" hidden></p>
         <button class="btn primary" type="submit">Se connecter <span data-icon="arrow"></span></button>
-        <details>
+        <details id="email-help">
+          <summary>Première connexion ou mot de passe oublié&nbsp;?</summary>
+          <p>Votre administrateur crée votre compte et peut vous remettre un mot de passe temporaire. Si vous installez Public AI, utilisez l’onglet Clé d’accès pour créer le premier compte.</p>
+        </details>
+        <details id="key-help" hidden>
           <summary>Où trouver ma clé d’accès&nbsp;?</summary>
           <p>Votre service informatique vous fournit une clé de lecture. Pour créer et alimenter des bases, utilisez une clé d’administration. Les clés initiales se trouvent dans le fichier privé <code>.env</code> sur le serveur.</p>
         </details>
       </form>
+      <div id="renew" hidden>
+        <div class="org"><span data-icon="building"></span><span data-org></span></div>
+        <h2>Nouveau mot de passe</h2>
+        <p>Pour accéder à votre espace, remplacez le mot de passe temporaire de <strong id="renew-email"></strong>.</p>
+        <div id="renew-form"></div>
+        <button id="leave-renew" class="link">Se déconnecter</button>
+      </div>
     </section>
   </main>
+  <template id="password-form">
+    <form id="change-password">
+      <label for="old-password">Mot de passe actuel</label>
+      <input id="old-password" type="password" autocomplete="current-password" maxlength="256" required>
+      <label for="new-password">Nouveau mot de passe</label>
+      <input id="new-password" type="password" autocomplete="new-password" minlength="15" maxlength="256" required aria-describedby="password-hint">
+      <p class="caption" id="password-hint">15 caractères minimum. Vous devrez vous reconnecter sur tous vos appareils.</p>
+      <label for="confirm-password">Confirmer le mot de passe</label>
+      <input id="confirm-password" type="password" autocomplete="new-password" minlength="15" maxlength="256" required>
+      <p class="error" role="alert" hidden></p>
+      <button class="btn primary" type="submit">Enregistrer le mot de passe</button>
+    </form>
+  </template>
   <div class="shell" id="app" hidden>
     <a class="skip" href="#main">Aller au contenu</a>
     <aside id="sidebar" aria-label="Navigation">
@@ -57,6 +100,7 @@
       </div>
       <nav aria-label="Espace de travail">
         <button class="btn primary" id="new"><span data-icon="edit"></span>Nouvelle conversation</button>
+        <button class="nav" id="my-documents" hidden><span data-icon="folder"></span>Mes documents</button>
         <button class="nav" id="library"><span data-icon="library"></span>Bases documentaires<span class="count" id="base-count"></span></button>
         <button class="nav" id="search"><span data-icon="find"></span>Rechercher un extrait</button>
       </nav>
@@ -66,11 +110,14 @@
       <input id="history-query" type="search" aria-label="Filtrer les conversations" placeholder="Titre de conversation" hidden>
       <div id="history"></div>
       <div class="sidebar-bottom">
+        <button class="nav" id="administration" hidden><span data-icon="shield"></span>Administration</button>
         <button class="nav" id="service"><span data-icon="server"></span>État du serveur<span class="dot" data-health></span></button>
         <button class="nav" id="help"><span data-icon="help"></span>Aide</button>
         <div class="account">
-          <span class="avatar"><span data-icon="user"></span></span>
-          <span id="role"></span>
+          <button id="profile" aria-label="Mon compte" title="Mon compte">
+            <span class="avatar"><span data-icon="user"></span></span>
+            <span class="account-text"><strong id="my-name" hidden></strong><span id="role"></span></span>
+          </button>
           <button class="bare" id="sign-out" title="Se déconnecter" aria-label="Se déconnecter"><span data-icon="logout"></span></button>
         </div>
       </div>
@@ -83,6 +130,8 @@
         <button class="bare" id="export" hidden title="Exporter la conversation en Markdown" aria-label="Exporter la conversation en Markdown"><span data-icon="download"></span></button>
         <button class="model" id="model"><span class="dot" data-health></span><span id="model-name">Serveur local</span><span data-icon="down"></span></button>
       </header>
+      <section id="admin" class="page" hidden aria-label="Administration"></section>
+      <section id="personal" class="page" hidden aria-label="Mes documents"></section>
       <section id="workspace" class="home" aria-label="Assistant documentaire">
         <div id="chat" hidden>
           <div class="thread" id="thread"></div>
@@ -99,7 +148,7 @@
               <span data-icon="doc"></span>
               <div aria-live="polite">
                 <strong id="attachment-name"></strong>
-                <span class="caption"><span id="attachment-size"></span> · Ce fil uniquement</span>
+                <span class="caption"><span id="attachment-size"></span> · <span id="attachment-origin">Ce fil uniquement</span></span>
               </div>
               <button type="button" class="link" id="summarize-attachment">Résumer</button>
               <button type="button" class="bare" id="remove-attachment" title="Retirer de la question" aria-label="Retirer la pièce jointe"><span data-icon="close"></span></button>

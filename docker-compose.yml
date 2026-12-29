@@ -43,6 +43,7 @@ services:
       LOCAL_LEGAL_ROOT: /documents
       LOCAL_LEGAL_ADMIN_TOKEN: ${LOCAL_LEGAL_ADMIN_TOKEN:?Lancez l'installateur pour créer un jeton}
       LOCAL_LEGAL_USER_TOKEN: ${LOCAL_LEGAL_USER_TOKEN:-}
+      ALLOW_SHARED_READER: ${ALLOW_SHARED_READER:-true}
       ORGANIZATION_NAME: ${ORGANIZATION_NAME:-Service documentaire}
       MAX_UPLOAD_MB: "${MAX_UPLOAD_MB:-50}"
       COOKIE_SECURE: "${COOKIE_SECURE:-false}"

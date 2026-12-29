@@ -1,0 +1,139 @@
+/* Annuaire de l’administration. S’adapter aussi lorsque le panneau est replié. */
+#admin { container-type: inline-size }
+#admin .inner { max-width: 1160px }
+#admin h1:focus { outline: none }
+.dir-toolbar, .dir-tabs, .dir-tools, .dir-profile, .dir-pagination, .dir-note,
+.dir-operations, .dir-preview, .dir-password > div {
+  display: flex; align-items: center; gap: 12px;
+}
+.dir-tabs { margin-block: 25px 21px; gap: clamp(14px, 3cqw, 35px); border-bottom: 1px solid var(--line) }
+.dir-tabs button {
+  display: flex; align-items: center; gap: 8px; padding: 11px 1px; min-height: 48px;
+  color: var(--secondary); font-size: .94rem; font-weight: 560; text-align: center;
+  border-bottom: 3px solid transparent; margin-bottom: -1px;
+}
+.dir-tabs button:hover, .dir-tabs [aria-pressed=true] { color: var(--blue) }
+.dir-tabs [aria-pressed=true] { border-color: var(--blue) }
+.dir-tabs [aria-pressed=true] .count { background: var(--tint); color: var(--blue) }
+.dir-tabs .icon { width: 17px }
+.dir-tools { margin-bottom: 20px; flex-wrap: wrap }
+.dir-search { position: relative; flex: 1 1 220px; min-width: 0 }
+.dir-search .icon { position: absolute; top: 50%; left: 13px; transform: translateY(-50%); color: var(--secondary) }
+#admin-search { padding-left: 40px }
+.dir-tools select { width: auto; max-width: 100%; padding-inline: 12px; color: var(--text) }
+#dir-base { max-width: 50%; font-weight: 540 }
+.dir-tools input, .dir-tools select { height: 45px; font-size: .93rem }
+.dir-frame { border: 1px solid var(--line); border-radius: 14px; overflow: hidden }
+#dir-list table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: .91rem }
+#dir-list th, #dir-list td { text-align: left; padding: 14px 12px; color: var(--text) }
+#dir-list :is(th,td):first-child { padding-left: 19px }
+#dir-list th { background: var(--light); color: #53617f; font-size: .82rem; padding-block: 11px; font-weight: 560 }
+#dir-list :not(.dir-audit) > thead th:last-child { width: 56px }
+#dir-list .dir-users th:first-child { width: 34% }
+#dir-list .dir-groups th:first-child { width: 49% }
+#dir-list .dir-access th:first-child { width: 40% }
+#dir-list .dir-audit th:first-child { width: 20% }
+#dir-list td { border-top: 1px solid var(--line) }
+#dir-list tr:has(.dir-edit) { cursor: pointer }
+#dir-list tr:has(.dir-edit):is(:hover,:focus-within) { background: #f7f9ff }
+#dir-list .dir-edit { text-align: right; padding-inline: 4px 13px }
+#dir-list .dir-edit button:hover { color: var(--blue); background: var(--tint) }
+#dir-list .dir-edit .icon { width: 17px }
+#dir-list strong, #directory-form strong { font-weight: 590; color: var(--ink) }
+#dir-list small, .dir-options small { display: block; font-size: .82rem; color: var(--secondary); font-weight: 420; margin-top: 2px }
+#dir-list .dir-profile strong + small:not(:last-child) { display: inline }
+.dir-profile .avatar { font-size: .82rem; font-weight: 600; width: 37px; height: 37px }
+.dir-groups .avatar { border-radius: 11px }
+.dir-role { font-weight: 530; font-size: .88rem }
+.dir-admin { color: var(--blue) }
+.dir-status { display: inline-flex; gap: 6px; align-items: center; font-size: .88rem; font-weight: 530; color: var(--secondary) }
+.dir-status::before { content: ''; width: 7px; height: 7px; background: currentColor; border-radius: 50% }
+.dir-status.enabled { color: var(--green) }
+.dir-note { align-items: flex-start; gap: 7px; font-size: .85rem; margin-top: 17px; color: var(--secondary) }
+.dir-note .icon { height: 16px; width: 16px; margin-top: 1px }
+.dir-pagination { margin-top: 14px; font-size: .86rem; color: var(--secondary) }
+.dir-pagination span { margin-right: auto }
+.dir-pagination button { padding: 6px 12px; min-height: 38px; font-size: .86rem }
+
+/* Fiches de compte et de groupe. */
+.dir-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 20px }
+.dir-fields :is(input:not([type=checkbox]), textarea, select), #dir-password { padding: 9px 11px; min-height: 43px }
+.dir-check, .dir-options label {
+  display: flex; gap: 8px; align-items: center; cursor: pointer;
+  font-weight: 470; margin: 0; font-size: .9rem; color: var(--text);
+}
+.dir-check input, .dir-options input { margin: 0 }
+.dir-fields > .dir-check { align-self: end; min-height: 43px }
+.dir-password { margin: 16px 0 }
+.dir-password > div { gap: 8px; position: relative; margin-bottom: 11px }
+#dir-password { padding-right: 43px }
+#dir-reveal { position: absolute; right: 104px }
+#dir-generate { width: 92px; min-height: 43px }
+.dir-grants { padding-top: 15px; border-top: 1px solid var(--line); margin-top: 17px }
+.dir-grants fieldset { margin: 0; border: 0; padding: 0; min-width: 0 }
+.dir-grants legend { font-weight: 600; font-size: .95rem; padding: 0; margin-bottom: 7px }
+.dir-grants .dir-check { margin-block: 5px 11px }
+#modal #dir-admin-help { padding-top: 3px; color: var(--text) }
+.dir-options { max-height: min(23dvh, 185px); overflow-y: auto }
+.dir-options label { padding: 8px 7px; border-radius: 8px }
+.dir-options label:hover { background: var(--light) }
+.dir-preview { align-items: flex-start; font-size: .88rem; gap: 9px; color: #3e507a; background: #f1f5ff; padding: 12px 14px; border-radius: 11px; margin-top: 15px }
+.dir-preview .icon { color: var(--blue); height: 17px; width: 17px; margin-top: 2px }
+.dir-operations { flex-wrap: wrap; gap: 2px 18px; margin-top: 15px }
+.dir-operations .link { font-size: .86rem; gap: 6px; min-height: 35px }
+.dir-operations .danger { margin-left: auto }
+.dir-operations .icon { width: 16px; height: 16px }
+#directory-form .actions { margin-top: 17px }
+
+@container (max-width: 880px) {
+  #admin .inner { padding-inline: 24px }
+  .dir-profile .avatar, .dir-tabs .icon { display: none }
+  #dir-list .dir-users th:first-child { width: 32% }
+  #dir-list th, #dir-list td { padding-inline: 8px }
+  #dir-list .dir-users th:nth-child(2) { width: 21% }
+  .dir-tabs button { font-size: .9rem }
+  .dir-tools { gap: 8px }
+  .dir-tools select { flex: 1 1 125px }
+  .dir-tools select:last-child { flex-basis: 185px }
+  .dir-search { flex-basis: 190px }
+}
+@container (max-width: 690px) {
+  #admin .inner { padding-inline: 16px }
+  .dir-tabs { justify-content: space-between; gap: 6px; margin-block: 15px 16px }
+  .dir-tabs button { font-size: .87rem }
+  .dir-tools { display: grid; grid-template-columns: 1fr 1.24fr }
+  .dir-search, #dir-base { grid-column: 1 / -1; max-width: 100% }
+  .dir-tools select { padding-inline: 6px }
+  .dir-profile .avatar { display: inline-flex }
+  #dir-list :is(table, tbody) { display: block }
+  #dir-list thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }
+  #dir-list tbody tr { display: grid; grid-template-columns: 1fr auto auto; padding: 14px 15px; gap: 7px 12px; align-items: center }
+  #dir-list tr + tr { border-top: 1px solid var(--line) }
+  #dir-list tbody tr td, #dir-list tbody tr td:first-child { padding: 0; border: 0 }
+  #dir-list tbody td:first-child { grid-column: 1 / 3 }
+  .dir-edit { grid-column: 3; grid-row: 1 }
+  .dir-users td:nth-child(2), .dir-groups td:nth-child(2) { grid-row: 2; grid-column: 1 }
+  .dir-users td:nth-child(4), .dir-groups td:nth-child(3) { grid-row: 2; grid-column: 2 / -1; text-align: right !important }
+  #dir-list .dir-scope, #dir-list .dir-access td:nth-child(2) { grid-column: 1 / -1; color: var(--secondary); font-size: .86rem }
+  #dir-list .dir-scope small { display: inline; font-size: inherit }
+  #dir-list .dir-scope small::before { content: " · " }
+  #dir-list .dir-audit tbody tr { grid-template-columns: 1fr }
+  #dir-list .dir-audit td:first-child { grid-column: 1; font-size: .82rem; color: var(--secondary) }
+  .dir-audit td:nth-child(2)::before { content: "Par " }
+}
+@container (max-width: 490px) {
+  .dir-tabs .count, .dir-profile .avatar { display: none }
+  .dir-tabs button { font-size: .82rem; line-height: 1.25 }
+  #admin .page-head { gap: 6px; flex-wrap: wrap }
+  #admin .page-head h1 { font-size: 1.8rem; letter-spacing: -.05em }
+  .dir-toolbar { margin-left: auto; gap: 5px }
+  #admin-create { padding-inline: 9px; font-size: .86rem; gap: 5px }
+  .dir-pagination { gap: 6px }
+  .dir-pagination button { padding-inline: 8px }
+}
+@media (max-width: 625px) {
+  .dir-fields { grid-template-columns: minmax(0, 1fr); gap: 12px }
+  .dir-fields > .dir-check { min-height: 29px }
+  .dir-operations .danger { margin-left: 0 }
+  .dir-operations .link { min-height: 41px }
+}

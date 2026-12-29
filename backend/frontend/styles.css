@@ -76,19 +76,23 @@ main:focus { outline: none }
 .privacy { color: #46577f; font-size: .9rem }
 .signature { color: #46577f; margin-top: 6px; font-size: .93rem }
 .login-form { padding: clamp(32px,5vw,80px); display: grid; place-items: center }
-#sign-in { width: min(390px,100%); min-width: 0 }
-#sign-in .org { white-space: normal; color: var(--blue); max-width: 100% }
-#sign-in .org span { white-space: normal }
-#sign-in h2 { font-size: 2.15rem; line-height: 1.25; letter-spacing: -.04em; font-weight: 630; margin: 20px 0 8px }
-#sign-in p { color: var(--secondary); line-height: 1.6 }
-#sign-in label { margin-top: 30px }
+.login-form > * { width: min(390px,100%); min-width: 0 }
+.login-form .org { white-space: normal; color: var(--blue); max-width: 100% }
+.login-form .org span { white-space: normal }
+.login-form h2 { font-size: 2.15rem; line-height: 1.25; letter-spacing: -.04em; font-weight: 630; margin: 20px 0 8px }
+.login-form p { color: var(--secondary); line-height: 1.6 }
+.login-form label, #change-password label { margin-top: 18px }
+.login-method { display: flex; padding: 4px; background: var(--light); border-radius: 12px; margin: 20px 0 24px }
+.login-method button { flex: 1; text-align: center; padding: 9px; color: var(--secondary); font-weight: 550; border-radius: 9px }
+.login-method [aria-pressed=true] { color: var(--blue); background: white; box-shadow: 0 1px 5px #1723421c }
 .password { position: relative }
-#key { padding-right: 50px; min-height: 48px }
-#show-key { position: absolute; top: 7px; right: 7px }
-#sign-in .btn { margin-top: 20px; width: 100%; min-height: 48px; font-size: 1rem }
-#sign-in details { margin-top: 26px; font-size: .9rem }
+.password input { padding-right: 50px; min-height: 48px }
+.password .bare { position: absolute; top: 50%; transform: translateY(-50%); right: 7px }
+#sign-in .btn, #change-password .btn { margin-top: 22px; width: 100%; min-height: 48px; font-size: 1rem }
+#sign-in details, #leave-renew { margin-top: 22px; font-size: .9rem }
 #sign-in details p { margin-top: 10px }
-#sign-in .error, .error { margin-top: 12px; color: var(--danger); font-size: .93rem }
+.login-form .error, .error { margin-top: 12px; color: var(--danger); font-size: .93rem }
+#password-hint { display: block; font-size: .87rem; margin-top: 6px }
 
 /* Navigation */
 .shell { display: grid; grid-template-columns: 272px minmax(0,1fr); height: 100dvh; overflow: hidden }
@@ -120,6 +124,11 @@ nav .primary { width: 100%; min-height: 44px; margin: 7px 0 16px; font-size: .98
 .history-item:is(:hover, :focus-within, .active) .bare { opacity: 1 }
 .sidebar-bottom { border-top: 1px solid var(--line); padding: 10px 0 0 }
 .account { display: flex; gap: 11px; font-size: .93rem; font-weight: 550; border-top: 1px solid var(--line); padding: 16px 5px max(16px,env(safe-area-inset-bottom)); margin-top: 10px }
+#profile { display: flex; align-items: center; gap: 10px; min-width: 0; border-radius: 9px }
+#profile:hover { color: var(--blue) }
+.account-text { min-width: 0 }
+#my-name { display: block; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; font-weight: 600 }
+#my-name:not([hidden]) + #role { font-size: .83rem; color: var(--secondary); font-weight: 450 }
 .avatar { width: 33px; height: 33px; color: var(--blue); background: #e1e8ff; border-radius: 50% }
 #main { min-height: 0; display: flex; flex-direction: column }
 header { display: flex; align-items: center; gap: 16px; flex: none; padding: 0 32px; min-height: 72px }
@@ -341,7 +350,6 @@ dd { margin: 0; font-weight: 520; text-align: right }
   .compose, .thread { width: min(690px,100% - 38px) }
   .home .compose { padding-block: 22px 35px }
   .bare { min-width: 38px; min-height: 38px }
-  #show-key { top: 5px }
   #welcome h1 { font-size: clamp(2.1rem,6.6vw,2.7rem) }
   #welcome p { font-size: 1rem }
   .inner { padding: 24px 20px 48px }

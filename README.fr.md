@@ -6,24 +6,51 @@ Pour essayer Public AI, téléchargez le [règlement fictif de réservation des 
 
 | Votre besoin | Par où commencer |
 | --- | --- |
+| Retrouver un original personnel sur plusieurs appareils | [Mes documents](#mes-documents) avec un compte e-mail |
+| Gérer les comptes et les habilitations | [Administration](docs/administration.md) avec le rôle administrateur |
 | Analyser un fichier dans votre conversation | [Joindre un document](#joindre-un-document-à-une-conversation), même sans accès à une base |
 | Répondre à partir des documents du service | [Interroger une ou plusieurs bases](#interroger-une-base) |
 | Retrouver un passage sans attendre une réponse rédigée | [Rechercher un extrait](#retrouver-seulement-un-passage) |
-| Rendre des documents consultables par les agents autorisés | [Créer et alimenter une base](#créer-et-alimenter-une-base) avec une clé d’administration |
+| Rendre des documents consultables par les agents autorisés | [Créer et alimenter une base](#créer-et-alimenter-une-base) avec le rôle administrateur |
 | Consulter une source publique | [Interroger une copie locale](#ajouter-un-site-internet-comme-base-documentaire) ou [lancer une recherche ponctuelle](#ajouter-des-sources-publiques-à-une-réponse) |
 
 ## Se connecter
 
-Ouvrez l’adresse communiquée par votre service informatique. Sur la machine qui héberge l’installation, l’adresse par défaut est [http://127.0.0.1:8000](http://127.0.0.1:8000). Saisissez votre **Clé d’accès** puis cliquez sur **Se connecter**. Votre rôle apparaît en bas du panneau latéral. Sur un petit écran, ouvrez d’abord le menu en haut à gauche.
+Ouvrez l’adresse communiquée par votre service informatique. Sur la machine qui héberge l’installation, l’adresse par défaut est [http://127.0.0.1:8000](http://127.0.0.1:8000). Dans **E-mail**, saisissez votre adresse et votre mot de passe puis cliquez sur **Se connecter**. Si votre mot de passe est provisoire, remplacez-le par un mot de passe de 15 à 256 caractères, puis reconnectez-vous.
 
-[![Écran de connexion de l’instance « Paris · Démonstration ». Le lien « Où trouver ma clé d’accès ? » figure sous le bouton Se connecter.](docs/screenshots/connexion.png)](docs/screenshots/connexion.png)
+[![Connexion à Paris · Démonstration avec les onglets E-mail et Clé d’accès.](docs/screenshots/connexion.png)](docs/screenshots/connexion.png)
+
+Votre nom et votre rôle apparaissent en bas du panneau latéral. Sur mobile, ouvrez le menu en haut à gauche. Cliquez sur votre nom pour changer votre mot de passe. En cas d’oubli, adressez-vous à votre administrateur.
 
 | Rôle | Actions disponibles |
 | --- | --- |
 | **Lecteur** | Consulter les bases autorisées, lire les documents et les notes, rechercher des passages, joindre un fichier à une question et gérer ses conversations. |
-| **Administrateur** | Disposer des mêmes fonctions qu’un lecteur, accéder à toutes les bases, en créer, les alimenter, les synchroniser, modifier leur contexte ou les retirer. |
+| **Administrateur** | Accéder aux fonctions du lecteur, à toutes les bases partagées et à la [gestion des comptes et des groupes](docs/administration.md). Créer, alimenter, synchroniser ou retirer des bases et modifier leur contexte. |
 
-Lors de la première installation, les clés générales se trouvent dans le fichier privé `.env` sur le serveur. `LOCAL_LEGAL_ADMIN_TOKEN` donne les droits d’administration et `LOCAL_LEGAL_USER_TOKEN` donne la lecture de toutes les bases. Pour un usage partagé, demandez une [clé nominative](docs/installation.md#clés-nominatives) adaptée à vos missions.
+Si votre service vous a fourni une clé, choisissez **Clé d’accès**. Les clés et les comptes e-mail conservent des historiques distincts. Pour installer le service, suivez la procédure de [création du premier compte](docs/administration.md#créer-le-premier-compte-administrateur).
+
+## Mes documents
+
+| Où placer le document ? | Qui peut y accéder ? | Que conserve Public AI ? |
+| --- | --- | --- |
+| **Mes documents → Importer** | Votre compte e-mail uniquement | L’original téléchargeable et son texte, réutilisables dans plusieurs conversations. |
+| **Joindre** sous une question | Le titulaire de la conversation | Le texte de la pièce dans ce fil. Conservez votre original. |
+| **Bases documentaires → Importer** | Les agents autorisés sur cette base | L’original partagé et les passages utilisés dans les recherches. L’import requiert le rôle administrateur. |
+
+Ouvrez **Mes documents** et cliquez sur **Importer**. Vous pouvez choisir plusieurs fichiers. Recherchez un nom ou triez la liste, puis cliquez sur **Interroger**. Une nouvelle conversation s’ouvre sans base sélectionnée. Saisissez une question ou cliquez sur **Résumer**. À l’envoi, le fil reçoit une copie du texte. Vous pouvez aussi télécharger le fichier avec la flèche vers le bas.
+
+[![Dans Mes documents, trois fichiers personnels avec les actions Interroger, Télécharger et Supprimer et l’espace disponible.](docs/screenshots/mes-documents.png)](docs/screenshots/mes-documents.png)
+
+<details>
+<summary>Voir Mes documents sur mobile</summary>
+
+[<img src="docs/screenshots/mobile-docs.png" width="360" alt="La vue mobile propose Importer, un filtre par nom et les commandes de chaque fichier.">](docs/screenshots/mobile-docs.png)
+
+</details>
+
+La limite est de 200 documents et 500 Mio d’originaux par compte. Les [limites par fichier](#formats-et-limites) s’appliquent également. Deux fichiers de même nom sont refusés, même si seules les majuscules diffèrent.
+
+**Supprimer l’original** avec la corbeille le retire de cet espace. Les textes déjà copiés dans vos conversations y restent. Pour retirer ces copies, supprimez aussi les fils concernés. Un administrateur gère les accès au service sans pouvoir ouvrir vos documents ou vos conversations depuis son propre compte.
 
 ## Joindre un document à une conversation
 
@@ -125,7 +152,7 @@ L’accusé de réception confirme le transfert. Attendez la fin de l’indexati
 
 1. Dans **Documents**, filtrez par nom et cliquez sur **Actualiser** pour relire la liste. La mention **Indexé** indique que la version courante est disponible pour la recherche.
 2. Si un fichier reste **Non indexé**, vérifiez son [format et sa taille](#formats-et-limites) et la lisibilité du texte. Dans la fiche de la base, cliquez sur **Synchroniser** pour relancer le traitement des fichiers nouveaux, modifiés ou en échec.
-3. Contrôlez un passage connu dans **Rechercher un extrait**. Pour vérifier les droits, ouvrez une fenêtre de navigation privée avec une clé lecteur autorisée sur la base. **Nouvelle base** et **Importer** doivent être absents.
+3. Contrôlez un passage connu dans **Rechercher un extrait**. Pour vérifier les droits, ouvrez une fenêtre de navigation privée avec un compte lecteur autorisé sur la base. **Nouvelle base** et **Importer** doivent être absents.
 
 [<img src="docs/screenshots/documents.png" width="744" alt="Dans Salles municipales, les fichiers cles.pdf et reservation_salles.md portent tous deux la mention Indexé.">](docs/screenshots/documents.png)
 
@@ -188,11 +215,11 @@ Dans **Historique**, utilisez la loupe pour filtrer les conversations par titre.
 | **Copier la réponse**, sous le texte | La réponse et les adresses des pages citées. Les avertissements et le verdict restent dans le fil. |
 | **Exporter la conversation en Markdown**, bouton de téléchargement en haut du fil | Le fichier `conversation-public-ai.md` contient les questions, les réponses, les références des sources, les avertissements et les verdicts disponibles. Les fichiers d’origine et la liste détaillée des extraits restent hors de l’export. |
 
-Relisez les données avant de les transmettre. Avec une clé nominative, l’historique reste associé au compte et à ses autorisations. Avec une clé générale, il dépend d’un cookie du navigateur. Exportez les fils à conserver avant de cliquer sur **Se déconnecter**, qui efface ce cookie. La session expire au bout de 12 heures au maximum ou après un redémarrage du serveur.
+Relisez les données avant de les transmettre. Avec un compte e-mail ou une clé nominative, l’historique reste associé au compte et à ses autorisations. Avec une clé générale, il dépend d’un cookie du navigateur. Exportez les fils à conserver avant de cliquer sur **Se déconnecter**, qui efface ce cookie. La session expire au bout de 12 heures au maximum ou après un redémarrage du serveur.
 
 ## Recette sur Mac
 
-La commande [recette-mac.command](recette-mac.command) teste l’installation avec de vraies générations locales sur des pièces fictives. Prévoyez Docker Desktop, Python et Ollama, le dossier documentaire par défaut `data/corpus`, les clés générales d’administration et de lecture et la vérification activée. Le dossier `recette-salles` doit pouvoir être associé à une base distincte.
+La commande [recette-mac.command](recette-mac.command) teste l’installation avec de vraies générations locales sur des pièces fictives. Prévoyez Docker Desktop, Python et Ollama, le dossier documentaire par défaut `data/corpus`, les clés générales d’administration et de lecture et la vérification activée. Le dossier `recette-salles` doit pouvoir être associé à une base distincte. Si vous avez désactivé la lecture générale avec `ALLOW_SHARED_READER=false`, utilisez une instance de test où elle reste active.
 
 - À la première installation, le lanceur crée le projet Docker `local-legal-recette` en accès local. Il réutilise `mistral-small3.2:latest` s’il le détecte sur le Mac. Sinon, il choisit le modèle automatiquement.
 - Avec un fichier `.env` existant, le script vérifie l’instance puis tente de la démarrer si nécessaire. Pour tester une modification du code, lancez d’abord [actualiser-mac.command](actualiser-mac.command) et attendez la fin de la reconstruction.
@@ -214,7 +241,8 @@ Pour résoudre une indisponibilité, commencez par **État du serveur**. Vérifi
 
 | Problème | Première vérification |
 | --- | --- |
-| Je ne vois pas **Importer**. | L’import concerne les bases de fichiers et les dossiers serveur. Avec une clé lecteur, utilisez **Joindre** pour analyser le fichier dans votre conversation. |
+| Je ne vois pas **Mes documents**. | Connectez-vous par e-mail. Avec une clé, choisissez **Joindre** pour analyser un fichier dans une conversation. |
+| Je ne vois pas **Importer** dans une base. | Seul un administrateur peut importer des documents dans une base partagée. Les bases de sites se mettent à jour par synchronisation. |
 | **Web** ou **Site internet** est absent. | Dans **État du serveur**, contrôlez séparément **Recherche Web sur demande** et **Lecture et import de sites publics**. Une copie déjà indexée reste consultable si sa synchronisation est désactivée. |
 | Un fichier reçu reste **Non indexé**. | Suivez les étapes pour [vérifier l’indexation](#vérifier-lindexation). |
 | Un fichier est refusé. | Vérifiez son [format et sa taille](#formats-et-limites). Essayez un nom court, sans deux-points. Pour une base, vérifiez aussi si un fichier du même nom existe déjà. |

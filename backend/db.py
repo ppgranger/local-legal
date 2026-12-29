@@ -6,7 +6,8 @@ d’indexation (`meta`) permettent de retrouver les sources d’une réponse.
 Les échanges (`conversations`) et le texte de leurs pièces (`conversation_attachments`)
 restent séparés de l’index partagé.
 
-Les fichiers originaux, notes de contexte et comptes nominatifs restent sur disque.
+Les originaux partagés, notes de contexte et clés nominatives restent sur disque.
+Les comptes e-mail, groupes et documents personnels sont gérés dans PostgreSQL.
 Au démarrage, init() ouvre le groupe de connexions partagé, prépare le schéma et
 migre, si nécessaire, les anciens fichiers JSON."""
 
@@ -14,6 +15,8 @@ import json
 import logging
 
 import config
+import directory_store
+import personal_store
 from psycopg_pool import AsyncConnectionPool
 
 log = logging.getLogger(__name__)
@@ -239,6 +242,8 @@ async def init() -> None:
             """
         )
         await conn.execute("CREATE INDEX IF NOT EXISTS affaires_name ON affaires (lower(name))")
+        await directory_store.init(conn)
+        await personal_store.init(conn)
 
     await _migrate_json()
 

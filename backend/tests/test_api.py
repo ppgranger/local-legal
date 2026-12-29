@@ -105,6 +105,27 @@ async def test_user_has_read_only_document_access(client):
     ).status_code == 401
 
 
+async def test_shared_reader_can_be_disabled_without_losing_admin_access(client, monkeypatch):
+    monkeypatch.setattr(config, "ALLOW_SHARED_READER", False)
+    assert (await client.post("/session", json={"token": READER})).status_code == 401
+    response = await client.get("/affaires", headers={"Authorization": f"Bearer {READER}"})
+    assert response.status_code == 401
+    assert (await login(client))["role"] == "admin"
+
+
+async def test_credentials_cannot_be_mixed_or_reflected_in_validation_errors(client):
+    secret = "mot-de-passe-confidentiel"
+    data = {"token": ADMIN, "email": "alice@example.test", "password": secret}
+    response = await client.post("/session", json=data)
+    assert response.status_code == 422
+    assert secret not in response.text and ADMIN not in response.text
+    await login(client)
+    response = await client.post("/admin/users", json={"password": secret})
+    assert response.status_code == 422 and secret not in response.text
+    response = await client.put("/me/password", json={"password": secret})
+    assert response.status_code == 422 and secret not in response.text
+
+
 async def test_personal_key_is_revoked_without_restart(client):
     key = "personal-key-here"
     path = config.DATA_DIR / "accounts.json"

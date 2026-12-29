@@ -80,6 +80,6 @@ def uncited_answer_warning(answer: str, source_names: list[str]) -> str | None:
         if n in a or n.rsplit(".", 1)[0] in a:
             return None
     return (
-        "La réponse ne cite aucun document. Vérifiez "
-        "qu'elle est bien étayée par les sources listées ci-dessous."
+        "La réponse ne cite pas de source reconnue. "
+        "Vérifiez les noms des documents et les extraits ci-dessous."
     )
